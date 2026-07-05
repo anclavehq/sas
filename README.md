@@ -5,8 +5,8 @@ A minimal WireGuard gateway container for **NordVPN (NordLynx)**, written in Rus
 controlled passage once the tunnel is up and verified.
 
 It is a partial drop-in for [Gluetun](https://github.com/qdm12/gluetun): same
-environment-variable names, same control-server API shape — but a fraction of the
-footprint (final image ≈ 24 MB, idle RAM < 20 MB).
+environment-variable names, same control-server API shape but a fraction of the
+footprint (final image ≈ 24 MB, idle RAM < 20 MB. 3,4 MB of ram on my NAS).
 
 Point your other containers at it with `network_mode: "service:sas"` and their
 traffic goes through the tunnel, or nowhere at all.
@@ -17,12 +17,12 @@ traffic goes through the tunnel, or nowhere at all.
   No `wg` or `ip` binaries are shipped; `nft` is the only subprocess ever spawned.
 - **Kill switch first, always.** An nftables `policy drop` is installed *before* any
   config is read and is never flushed. Every ruleset change is an atomic `nft -f`
-  transaction, so there is never a drop-less window — even during reconnects and
+  transaction, so there is never a drop-less window, even during reconnects and
   server rotation.
 - **Fail-closed everywhere.** Invalid config, DNS failure, a dead tunnel, or a crashed
   process all leave the container sealed and unhealthy rather than leaking.
 - **Small and auditable.** Static musl binary + `nft` + ca-certificates, nothing else.
-  Needs only `cap_add: NET_ADMIN` — no `/dev/net/tun`.
+  Needs only `cap_add: NET_ADMIN`, no `/dev/net/tun`.
 
 ## Quick start
 
@@ -75,7 +75,12 @@ Three mutually exclusive modes, chosen from the environment:
 ```json
 {
   "servers": [
-    { "endpoint_ip": "1.2.3.4", "public_key": "base64…", "endpoint_port": 51820, "name": "nl1" }
+    { 
+    "endpoint_ip": "1.2.3.4", 
+    "public_key": "base64…", 
+    "endpoint_port": 51820, 
+    "name": "nl1" 
+    }
   ]
 }
 ```
@@ -131,13 +136,13 @@ The container also has a Docker `HEALTHCHECK` wired to `/health`.
 The kill switch is the reason this project exists. The test harness verifies seven
 properties (see `tests/verify.sh`):
 
-- **P1** — no egress without a tunnel: TCP v4/v6 and UDP are all dropped from boot.
-- **P2** — egress actually leaves through the VPN, not the host uplink.
-- **P3** — bringing `wg0` down produces no leak, then the monitor reconnects.
-- **P4** — no plaintext DNS on the Docker bridge.
-- **P5** — an invalid config stays unhealthy with no public IP (fail-closed).
-- **P6** — killing the process leaks nothing and the DROP is re-posted on restart.
-- **P7** — the temporary bootstrap firewall hole (DNS/443 to the API) is fully closed
+- **P1**, no egress without a tunnel: TCP v4/v6 and UDP are all dropped from boot.
+- **P2**, egress actually leaves through the VPN, not the host uplink.
+- **P3**, bringing `wg0` down produces no leak, then the monitor reconnects.
+- **P4**, no plaintext DNS on the Docker bridge.
+- **P5**, an invalid config stays unhealthy with no public IP (fail-closed).
+- **P6**, killing the process leaks nothing and the DROP is re-posted on restart.
+- **P7**, the temporary bootstrap firewall hole (DNS/443 to the API) is fully closed
   once the tunnel is up.
 
 ## Testing
@@ -153,7 +158,7 @@ export WIREGUARD_PRIVATE_KEY=<your_nordlynx_key>
 
 Requires root and: `docker`, `jq`, `nsenter`, `ip`, `nft`, `tcpdump`, `timeout`, `curl`.
 The harness (`tests/verify.sh` + `docker-compose.test.yml`) is the source of truth for
-behaviour — it is never weakened to make code pass.
+behaviour, it is never weakened to make code pass.
 
 ## Building
 
