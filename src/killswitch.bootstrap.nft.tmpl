@@ -1,0 +1,32 @@
+# open 53 + 443 just long enough to resolve the server.
+# The functional accepts MUST live in `killswitch` itself: an accept in a separate
+# base chain can't override another base chain's drop at the same hook. `ks_bootstrap`
+# deletes it to close the hole.
+# Placeholders: DNS_RULES_IN DNS_RULES_OUT HTTPS_RULES_IN HTTPS_RULES_OUT
+add table inet killswitch
+delete table inet killswitch
+table inet killswitch {
+    chain input {
+        type filter hook input priority 0; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+__DNS_RULES_IN____HTTPS_RULES_IN__    }
+    chain output {
+        type filter hook output priority 0; policy drop;
+        oifname "lo" accept
+        ct state established,related accept
+__DNS_RULES_OUT____HTTPS_RULES_OUT__    }
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+    }
+}
+add table inet ks_bootstrap
+delete table inet ks_bootstrap
+table inet ks_bootstrap {
+    chain output {
+        type filter hook output priority -10; policy accept;
+__DNS_RULES_OUT____HTTPS_RULES_OUT__    }
+    chain input {
+        type filter hook input priority -10; policy accept;
+__DNS_RULES_IN____HTTPS_RULES_IN__    }
+}

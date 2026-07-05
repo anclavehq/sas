@@ -1,0 +1,18 @@
+# Baseline kill switch: static drop-by-default, applied before any config is known.
+add table inet killswitch
+delete table inet killswitch
+table inet killswitch {
+    chain input {
+        type filter hook input priority 0; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+    }
+    chain output {
+        type filter hook output priority 0; policy drop;
+        oifname "lo" accept
+        ct state established,related accept
+    }
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+    }
+}

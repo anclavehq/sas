@@ -1,0 +1,38 @@
+# Full kill switch, applied once the endpoint is known.
+# Substituted by killswitch.rs: endpoint ip/port, plus optional (possibly multi-line)
+# input-ports / vpn-input-ports / subnet-in / subnet-out rules. Placeholder tokens are
+# NOT listed here on purpose: str::replace would rewrite them inside this comment and a
+# multi-line rule injected here would break out of the comment into invalid nft.
+add table inet ks_bootstrap
+delete table inet ks_bootstrap
+add table inet killswitch
+delete table inet killswitch
+table inet killswitch {
+    chain input {
+        type filter hook input priority 0; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+        ip saddr __ENDPOINT_IP__ udp sport __EP_PORT__ accept
+        iifname "wg0" accept
+__INPUT_PORTS_RULE____VPN_INPUT_PORTS_RULE____SUBNET_IN_RULE__    }
+    chain output {
+        type filter hook output priority 0; policy drop;
+        oifname "lo" accept
+        ct state established,related accept
+        ip daddr __ENDPOINT_IP__ udp dport __EP_PORT__ accept
+        oifname "wg0" accept
+__SUBNET_OUT_RULE__    }
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+        oifname "wg0" accept
+        iifname "wg0" accept
+    }
+}
+add table inet nat_ks
+delete table inet nat_ks
+table inet nat_ks {
+    chain postrouting {
+        type nat hook postrouting priority 100;
+        oifname "wg0" masquerade
+    }
+}
