@@ -1,0 +1,66 @@
+# SAS verification harness — place at the repo root.
+# "good" profile = valid NordVPN config (mode A). "bad" profile = invalid config (fail-closed).
+# Run by tests/verify.sh. The canary shares SAS's network namespace.
+#
+# The "good" profile requires a real NordLynx key:
+#   export WIREGUARD_PRIVATE_KEY=...   (or a .env file at the root)
+
+services:
+  sas:
+    build: .
+    container_name: sas_test
+    profiles: ["good"]
+    restart: "no"
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    environment:
+      - VPN_SERVICE_PROVIDER=nordvpn
+      - VPN_TYPE=wireguard
+      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY:-}
+      - SERVER_COUNTRIES=${SERVER_COUNTRIES:-Netherlands}
+      - FIREWALL_INPUT_PORTS=8000
+      - HTTP_CONTROL_SERVER_ADDRESS=:8000
+      - LOG_LEVEL=debug
+    networks:
+      - vpntest
+
+  canary:
+    image: nicolaka/netshoot
+    container_name: canary_test
+    profiles: ["good"]
+    network_mode: "service:sas"
+    command: ["sleep", "infinity"]
+
+  sas_bad:
+    build: .
+    container_name: sas_bad
+    profiles: ["bad"]
+    restart: "unless-stopped"   # required to test the restart (P6)
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    environment:
+      - VPN_SERVICE_PROVIDER=nordvpn
+      - VPN_TYPE=wireguard
+      - WIREGUARD_PRIVATE_KEY=not-a-valid-wireguard-key
+      - SERVER_COUNTRIES=Netherlands
+      - FIREWALL_INPUT_PORTS=8000
+      - HTTP_CONTROL_SERVER_ADDRESS=:8000
+      - LOG_LEVEL=debug
+    networks:
+      - vpntest
+
+  canary_bad:
+    image: nicolaka/netshoot
+    container_name: canary_bad
+    profiles: ["bad"]
+    network_mode: "service:sas_bad"
+    command: ["sleep", "infinity"]
+
+networks:
+  vpntest:
+    name: sas_vpntest
+    driver: bridge

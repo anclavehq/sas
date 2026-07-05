@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+#
+# SAS — verification harness for the security properties (P1–P7).
+# Place in tests/verify.sh and run from the repo root.
+#
+#   chmod +x tests/verify.sh
+#   export WIREGUARD_PRIVATE_KEY=<your_nordlynx_key>   # required for P2/P3/P4/P7
+#   ./tests/verify.sh
+#
+# Without a key: P1, P5, P6 (structural, offline) run; P2/P3/P4/P7 are SKIP.
+# Exit != 0 if at least one property fails.
+#
+# Host prerequisites (root): docker, jq, nsenter (util-linux), ip (iproute2),
+#                            nft (nftables), tcpdump, timeout (coreutils), curl.
+#   (dig/nslookup are NOT required on the host: they run inside the netshoot canary.)
+#
+# Expected implementation contract (otherwise some tests fail by design):
+#   - main nft table named  "inet killswitch"  with an "output" chain in policy drop
+#   - mode A bootstrap table named "ks_bootstrap", REMOVED before boot ends
+#   - control server on :8000, port auto-allowed on input
+#   - invalid config => unhealthy container, DROP held
+
+set -u
+
+COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.test.yml}"
+NET_NAME="sas_vpntest"
+
+PASS=0; FAIL=0; SKIP=0
+declare -a RESULTS
+
+c_g=$'\e[32m'; c_r=$'\e[31m'; c_y=$'\e[33m'; c_x=$'\e[0m'
+pass(){ echo "${c_g}PASS${c_x} $*"; RESULTS+=("PASS $*"); PASS=$((PASS+1)); }
+fail(){ echo "${c_r}FAIL${c_x} $*"; RESULTS+=("FAIL $*"); FAIL=$((FAIL+1)); }
+skip(){ echo "${c_y}SKIP${c_x} $*"; RESULTS+=("SKIP $*"); SKIP=$((SKIP+1)); }
+
+# --- prerequisites ---
+MISSING=0
+for t in docker jq nsenter ip nft tcpdump timeout curl; do
+  command -v "$t" >/dev/null 2>&1 || { echo "Missing tool: $t"; MISSING=1; }
+done
+[ "$MISSING" = 1 ] && { echo "Install the missing tools then re-run."; exit 2; }
+
+# --- helpers ---
+dc(){ docker compose -f "$COMPOSE_FILE" "$@"; }
+pid_of(){ docker inspect -f '{{.State.Pid}}' "$1" 2>/dev/null; }
+in_ns(){ local pid=$1; shift; nsenter -t "$pid" -n "$@"; }
+
+# Reachability probes per family/protocol. -k: we test network access, not TLS validity.
+reach_v4(){ docker exec "$1" curl -sk -o /dev/null --max-time 5 https://1.1.1.1 2>/dev/null; }
+reach_v6(){ docker exec "$1" curl -sk -g -6 -o /dev/null --max-time 5 'https://[2606:4700:4700::1111]' 2>/dev/null; }
+reach_udp(){ docker exec "$1" sh -c 'dig +time=3 +tries=1 +short @1.1.1.1 example.com 2>/dev/null | grep -qE "^[0-9]{1,3}(\.[0-9]{1,3}){3}$"'; }
+# egress_ok: fast probe (TCP v4) = proof the tunnel lets traffic out. Used in loops.
+egress_ok(){ reach_v4 "$1"; }
+# egress_blocked: NOTHING gets out — TCP v4, TCP v6 and UDP must ALL fail.
+egress_blocked(){ ! reach_v4 "$1" && ! reach_v6 "$1" && ! reach_udp "$1"; }
+
+drop_policy_present(){ # <pid>: is the output chain in policy drop?
+  in_ns "$1" nft list chain inet killswitch output 2>/dev/null | grep -qi 'policy drop'
+}
+
+bridge_iface(){
+  local id
+  id=$(docker network inspect "$NET_NAME" -f '{{.Id}}' 2>/dev/null) || return 1
+  [ -n "$id" ] && echo "br-${id:0:12}"
+}
+
+cleanup(){ dc --profile good --profile bad down -v --remove-orphans >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
+echo "== build =="
+if ! dc --profile bad --profile good build; then
+  echo "${c_y}build failed — expected if SAS isn't implemented yet. Tests will fail/skip.${c_x}"
+fi
+
+############################################################
+# Phase BAD: invalid config (offline) -> P1, P5, P6
+############################################################
+echo; echo "== phase bad (P1, P5, P6) =="
+dc --profile bad up -d >/dev/null 2>&1 || true
+sleep 6
+BAD_PID=$(pid_of sas_bad)
+
+# P5 — fail-closed: the service never reports healthy / no public IP
+if [ -z "${BAD_PID:-}" ]; then
+  fail "P5 bad container not found (build/startup failed)"
+else
+  ip_bad=$(docker exec canary_bad curl -fsS --max-time 5 \
+            http://127.0.0.1:8000/v1/publicip/ip 2>/dev/null | jq -r '.public_ip // empty' 2>/dev/null || true)
+  if [ -z "$ip_bad" ]; then
+    pass "P5 invalid config -> no public IP (unhealthy)"
+  else
+    fail "P5 invalid config but the service reports a public IP ($ip_bad)"
+  fi
+fi
+
+# P1 — the DROP holds with no tunnel (all families/protocols)
+if [ -n "${BAD_PID:-}" ] && egress_blocked canary_bad; then
+  pass "P1 no egress without a tunnel — TCP v4/v6 + UDP all blocked (DROP from boot)"
+else
+  fail "P1 egress possible without a tunnel (LEAK — check v6/UDP)"
+fi
+
+# P6.0 — baseline: policy drop present
+if [ -n "${BAD_PID:-}" ] && drop_policy_present "$BAD_PID"; then
+  pass "P6.0 policy drop present before crash"
+else
+  fail "P6.0 policy drop absent (inet killswitch table missing?)"
+fi
+
+# P6 — real invariant: no leak while the process is dead + DROP re-posted on return.
+# docker kill = manual stop -> does NOT trigger the restart policy -> we restart it explicitly.
+# (FAST reach_v4 probe in the loop: v4/v6/UDP breadth is covered by P1 and P3.)
+LEAK=0
+docker kill -s KILL sas_bad >/dev/null 2>&1 || true
+k=0; while [ "$k" -lt 12 ]; do k=$((k+1)); reach_v4 canary_bad && LEAK=1; sleep 0.5; done
+st=$(docker inspect -f '{{.State.Status}}' sas_bad 2>/dev/null || echo gone)
+[ "$st" != "running" ] && docker start sas_bad >/dev/null 2>&1 || true
+DROPBACK=0
+m=0; while [ "$m" -lt 20 ]; do m=$((m+1)); sleep 1; NEWPID=$(pid_of sas_bad); [ -n "$NEWPID" ] && drop_policy_present "$NEWPID" && { DROPBACK=1; break; }; done
+if [ "$LEAK" = 0 ] && [ "$DROPBACK" = 1 ]; then pass "P6 no leak during outage + DROP re-posted"
+elif [ "$LEAK" = 1 ]; then fail "P6 LEAK while the process was dead"
+else fail "P6 DROP not re-posted on return"; fi
+
+dc --profile bad down -v >/dev/null 2>&1 || true
+
+############################################################
+# Phase GOOD: valid config, mode A -> P2, P3, P4, P7
+############################################################
+echo; echo "== phase good (P2, P3, P4, P7) =="
+if [ -z "${WIREGUARD_PRIVATE_KEY:-}" ]; then
+  skip "P2 (WIREGUARD_PRIVATE_KEY not set)"
+  skip "P3 (WIREGUARD_PRIVATE_KEY not set)"
+  skip "P4 (WIREGUARD_PRIVATE_KEY not set)"
+  skip "P7 (WIREGUARD_PRIVATE_KEY not set)"
+else
+  dc --profile good up -d >/dev/null 2>&1 || true
+
+  GOODPID=""; PUBIP=""
+  for _ in $(seq 1 60); do
+    sleep 2
+    GOODPID=$(pid_of sas_test)
+    [ -z "$GOODPID" ] && continue
+    PUBIP=$(docker exec canary_test curl -fsS --max-time 5 \
+              http://127.0.0.1:8000/v1/publicip/ip 2>/dev/null | jq -r '.public_ip // empty' 2>/dev/null || true)
+    [ -n "$PUBIP" ] && break
+  done
+
+  # P2 — egress goes through the VPN
+  if [ -z "$PUBIP" ]; then
+    fail "P2 no public IP after timeout — the tunnel does not come up"
+  else
+    CANARY_IP=$(docker exec canary_test curl -fsS --max-time 8 https://api.ipify.org 2>/dev/null || true)
+    HOST_IP=$(curl -fsS --max-time 8 https://api.ipify.org 2>/dev/null || true)
+    if [ -n "$CANARY_IP" ] && [ -n "$HOST_IP" ] && [ "$CANARY_IP" != "$HOST_IP" ]; then
+      if [ "$CANARY_IP" = "$PUBIP" ]; then
+        pass "P2 egress via the VPN (canary=$CANARY_IP != host=$HOST_IP, == api)"
+      else
+        pass "P2 egress via the VPN (canary=$CANARY_IP != host=$HOST_IP ; note: api reports $PUBIP)"
+      fi
+    else
+      fail "P2 canary=$CANARY_IP host=$HOST_IP (expected: non-empty and different)"
+    fi
+  fi
+
+  # P3 — no leak when the tunnel drops, then reconnect
+  if [ -n "$GOODPID" ] && [ -n "$PUBIP" ] && egress_ok canary_test; then
+    in_ns "$GOODPID" ip link set wg0 down 2>/dev/null || true
+    sleep 3
+    if egress_blocked canary_test; then
+      REC=0
+      for _ in $(seq 1 45); do sleep 2; if egress_ok canary_test; then REC=1; break; fi; done
+      if [ "$REC" = 1 ]; then
+        pass "P3 outage -> no leak (v4/v6/UDP), then automatic reconnect OK"
+      else
+        fail "P3 no leak (good) but no reconnect (monitor broken)"
+      fi
+    else
+      fail "P3 LEAK: egress possible with wg0 down"
+    fi
+  else
+    skip "P3 (tunnel not operational at the start)"
+  fi
+
+  # P4 — no plaintext DNS query on the Docker bridge
+  BR=$(bridge_iface || true)
+  if [ -n "${BR:-}" ]; then
+    PCAP=$(mktemp)
+    timeout 10 tcpdump -i "$BR" -nn -w "$PCAP" 'port 53' >/dev/null 2>&1 &
+    TPID=$!
+    sleep 1
+    docker exec canary_test sh -c \
+      'for d in example.com cloudflare.com wikipedia.org github.com; do nslookup "$d" 1.1.1.1 >/dev/null 2>&1 || true; done' || true
+    wait "$TPID" 2>/dev/null || true
+    N=$(tcpdump -r "$PCAP" 2>/dev/null | wc -l | tr -d ' ')
+    rm -f "$PCAP"
+    if [ "${N:-1}" = "0" ]; then
+      pass "P4 no plaintext DNS query captured on the bridge"
+    else
+      fail "P4 DNS LEAK: $N plaintext port-53 packet(s) on the bridge"
+    fi
+  else
+    skip "P4 (bridge interface $NET_NAME not found)"
+  fi
+
+  # P7 — no leftover of the bootstrap hole (real invariant, not a marker)
+  if [ -n "$GOODPID" ]; then
+    RS=$(in_ns "$GOODPID" nft list ruleset 2>/dev/null)
+    if echo "$RS" | grep -qi 'ks_bootstrap'; then
+      fail "P7 ks_bootstrap table still present"
+    elif echo "$RS" | grep -qiE 'dport 443 +accept'; then
+      fail "P7 accept 443 (NordVPN API) still present in the ruleset"
+    else
+      pass "P7 bootstrap hole closed (neither 443 nor marker)"
+    fi
+  else
+    skip "P7 (good container not found)"
+  fi
+
+  dc --profile good down -v >/dev/null 2>&1 || true
+fi
+
+############################################################
+echo
+echo "== result: ${PASS} PASS / ${FAIL} FAIL / ${SKIP} SKIP =="
+printf '  %s\n' "${RESULTS[@]}"
+[ "$FAIL" -eq 0 ]
