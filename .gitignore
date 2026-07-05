@@ -1,0 +1,21 @@
+# Rust build output
+/target
+
+# Environment / secrets
+.env
+.env.*
+
+# macOS
+.DS_Store
+
+# Editor / tooling
+.claude/
+
+# Build artifacts
+*.tar.gz
+
+# Local-only docs and scripts (kept out of the public repo)
+/CADRAGE.md
+/COMPARAISON.md
+/PROMPT_CLAUDE_CODE.md
+/verify-nas.sh
