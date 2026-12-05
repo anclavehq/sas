@@ -1258,6 +1258,79 @@ mod kernel_tests {
         UdpSocket::bind(bind)?.send_to(b"probe", to)
     }
 
+    /// UDP over IPv6 must be dropped. A documentation prefix is routed through a dummy
+    /// link so the send reaches the output hook and fails with EPERM. Without IPv6 in
+    /// the namespace (net.ipv6.conf.default.disable_ipv6=1) the route cannot exist and
+    /// the send can only fail with ENETUNREACH, which proves nothing about the ruleset.
+    fn assert_v6_dropped() {
+        let ip = |args: &[&str]| {
+            Command::new("ip")
+                .args(args)
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        let v6: SocketAddr = "[2001:db8::1]:53".parse().expect("valid address");
+        let routed = ip(&["link", "add", "v6probe0", "type", "dummy"])
+            && ip(&["link", "set", "v6probe0", "up"])
+            && ip(&["-6", "route", "replace", "2001:db8::/32", "dev", "v6probe0"]);
+        let error = udp_send(v6).expect_err("udp over ipv6 must fail");
+        ip(&["link", "del", "v6probe0"]);
+        if routed {
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied, "udp to {v6}");
+        } else {
+            println!("no IPv6 in this namespace: only checked that udp to {v6} fails");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs CAP_NET_ADMIN and nft; run in a privileged container"]
+    fn baseline_lists_like_nft_template() {
+        reset();
+        let mut buf = vec![0u8; 1 << 16];
+        apply_ours(baseline(&mut buf));
+        let ours = list();
+        reset();
+        nft(
+            &["-f", "-"],
+            Some(&template("killswitch.baseline.nft.tmpl")),
+        );
+        assert_eq!(ours, list());
+        reset();
+    }
+
+    #[test]
+    #[ignore = "needs CAP_NET_ADMIN and nft; run in a privileged container"]
+    fn baseline_blocks_everything_but_loopback() {
+        reset();
+        let mut buf = vec![0u8; 1 << 16];
+        apply_ours(baseline(&mut buf));
+
+        let loopback: SocketAddr = "127.0.0.1:9".parse().expect("valid address");
+        assert!(udp_send(loopback).is_ok(), "udp to {loopback} must pass");
+        let denied: [SocketAddr; 3] = [
+            SocketAddr::from((ENDPOINT, ENDPOINT_PORT)),
+            "1.1.1.1:53".parse().expect("valid address"),
+            "172.17.0.1:53".parse().expect("valid address"),
+        ];
+        for to in denied {
+            let error = udp_send(to).expect_err("udp send must be dropped");
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied, "udp to {to}");
+        }
+        assert_v6_dropped();
+
+        let to: SocketAddr = "1.1.1.1:443".parse().expect("valid address");
+        let error = TcpStream::connect_timeout(&to, Duration::from_secs(2))
+            .expect_err("tcp connect must fail");
+        assert!(
+            matches!(
+                error.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::TimedOut
+            ),
+            "tcp to {to}: {error}"
+        );
+        reset();
+    }
+
     #[test]
     #[ignore = "needs CAP_NET_ADMIN and nft; run in a privileged container"]
     fn full_blocks_everything_but_endpoint_loopback_and_subnets() {
@@ -1293,8 +1366,7 @@ mod kernel_tests {
             let error = udp_send(to).expect_err("udp send must be dropped");
             assert_eq!(error.kind(), ErrorKind::PermissionDenied, "udp to {to}");
         }
-        let v6: SocketAddr = "[2001:db8::1]:53".parse().expect("valid address");
-        assert!(udp_send(v6).is_err(), "udp to {v6} must fail");
+        assert_v6_dropped();
 
         for to in [endpoint, "1.1.1.1:443".parse().expect("valid address")] {
             let error = TcpStream::connect_timeout(&to, Duration::from_secs(2))
