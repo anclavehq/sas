@@ -420,7 +420,7 @@ const NAT_PRIORITY: i32 = 100;
 const BOOTSTRAP_PRIORITY: i32 = -10;
 
 /// Drop-by-default ruleset applied before any config is read. Mirrors
-/// `killswitch.baseline.nft.tmpl` of the reference implementation.
+/// `tests/fixtures/killswitch.baseline.nft.tmpl`.
 pub fn baseline(buf: &mut [u8]) -> Result<Encoded<'_>, BuildError> {
     let mut b = Batch::new(buf);
     put_baseline(&mut b);
@@ -476,7 +476,7 @@ pub struct FullRuleset<'a> {
     pub outbound_subnets: &'a [([u8; 4], u8)],
 }
 
-/// Full kill switch once the endpoint is known, mirroring `killswitch.nft.tmpl`:
+/// Full kill switch once the endpoint is known, mirroring `tests/fixtures/killswitch.nft.tmpl`:
 /// deletes `ks_bootstrap` if present and replaces `killswitch` and `nat_ks`, in one
 /// transaction. Port sets are expanded to one rule per port and protocol.
 ///
@@ -588,7 +588,7 @@ pub fn full<'b>(buf: &'b mut [u8], rules: &FullRuleset) -> Result<Encoded<'b>, B
 }
 
 /// Temporary DNS and HTTPS hole used to resolve the server, mirroring
-/// `killswitch.bootstrap.nft.tmpl`: replaces `killswitch` and `ks_bootstrap`.
+/// `tests/fixtures/killswitch.bootstrap.nft.tmpl`: replaces `killswitch` and `ks_bootstrap`.
 /// Without `dns`, port 53 is open to any address. `api_ips` may be empty.
 #[derive(Clone, Copy)]
 enum DnsHole {
@@ -1077,7 +1077,7 @@ mod kernel_tests {
     }
 
     fn template(name: &str) -> String {
-        let path = format!("{}/../src/{name}", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
     }
 

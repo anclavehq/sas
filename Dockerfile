@@ -1,25 +1,22 @@
 # syntax=docker/dockerfile:1
-#
-# Final image = static musl binary + nft + ca-certs, nothing else (CADRAGE §11).
-
 FROM rust:alpine AS builder
-RUN apk add --no-cache musl-dev gcc make
+ARG FEATURES=""
 WORKDIR /app
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
+COPY .cargo ./.cargo
 COPY src ./src
-# BuildKit caches to speed up rebuilds. The binary is copied out of the cache to
-# /SAS since the /app/target cache is not persisted in the image.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
-    cargo build --release && cp target/release/SAS /SAS
+    TARGET="$(rustc -vV | sed -n 's/^host: //p')" \
+    && CARGO_PROFILE_RELEASE_STRIP=false \
+       cargo build --release --locked --target "$TARGET" --features "$FEATURES" \
+    && BINARY="target/$TARGET/release/SAS" \
+    && UNDEFINED="$(nm -u "$BINARY")" \
+    && { [ -z "$UNDEFINED" ] || { echo "undefined symbols (no libc to provide them):" "$UNDEFINED"; exit 1; }; } \
+    && strip -o /SAS "$BINARY"
 
-FROM alpine:3.20
-RUN apk add --no-cache nftables ca-certificates \
-    # Remove the busybox `ip` applet: SAS configures networking via netlink only;
-    # `nft` must be the only network binary available.
-    && rm -f /sbin/ip /usr/sbin/ip
-COPY --from=builder /SAS /usr/local/bin/SAS
-# Docker healthcheck: /health returns 200 when handshake is fresh and public IP is known.
+FROM scratch
+COPY --from=builder /SAS /SAS
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=4 \
-  CMD wget -q -O- http://127.0.0.1:8000/health >/dev/null 2>&1 || exit 1
-ENTRYPOINT ["/usr/local/bin/SAS"]
+  CMD ["/SAS", "healthcheck"]
+ENTRYPOINT ["/SAS"]

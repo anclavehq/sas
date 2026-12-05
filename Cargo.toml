@@ -1,39 +1,23 @@
 [package]
-name = "SAS"
+name = "sas"
 version = "0.1.0"
 edition = "2021"
-description = "Minimal WireGuard gateway for Docker (NordVPN/NordLynx), a partial Gluetun drop-in."
-readme = "README.md"
+description = "Minimal WireGuard gateway for Docker (NordVPN/NordLynx): no_std, no libc."
 license = "MIT"
+
+[lib]
+path = "src/lib.rs"
 
 [[bin]]
 name = "SAS"
 path = "src/main.rs"
+test = false
 
-[dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "process", "sync", "io-util"] }
-axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
-anyhow = "1"
-thiserror = "1"
-base64 = "0.22"
-ipnet = "2"
-futures = "0.3"
+[features]
+tls-probe = []
 
-# netlink stack (rust-netlink). wireguard/genetlink side: core 0.8 / generic 0.4
-# (genetlink 0.2.6 + netlink-packet-wireguard 0.2.4 are aligned on this pair).
-# rtnetlink 0.14 pulls its own core 0.7 internally (separate, isolated connection).
-rtnetlink = "0.14"
-netlink-packet-route = "0.19"
-netlink-packet-core = "0.8"
-netlink-packet-generic = "0.4"
-netlink-packet-wireguard = "0.2"
-genetlink = "0.2"
-netlink-sys = { version = "0.8", features = ["tokio_socket"] }
+[profile.dev]
+panic = "abort"
 
 [profile.release]
 opt-level = "z"
@@ -41,3 +25,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustls = { version = "0.23.48", default-features = false, features = ["tls12", "ring"] }
+getrandom02 = { package = "getrandom", version = "0.2.17", default-features = false, features = ["linux_disable_fallback"] }
+webpki-roots = "1.0.12"
+linked_list_allocator = { version = "0.10.6", default-features = false }
