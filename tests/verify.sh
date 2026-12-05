@@ -92,11 +92,11 @@ metric(){ docker exec "$1" curl -fsS --max-time 5 http://127.0.0.1:8000/metrics 
 vpn_endpoint(){ docker exec canary_test curl -fsS --max-time 5 \
   http://127.0.0.1:8000/v1/vpn/status 2>/dev/null | jq -r '.endpoint // empty' 2>/dev/null; }
 
-cleanup(){ dc --profile good --profile bad down -v --remove-orphans >/dev/null 2>&1 || true; }
+cleanup(){ dc --profile good --profile bad --profile bytes down -v --remove-orphans >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 echo "== build =="
-if ! dc --profile bad --profile good build; then
+if ! dc --profile bad --profile good --profile bytes build; then
   echo "${c_y}build failed — expected if SAS isn't implemented yet. Tests will fail/skip.${c_x}"
 fi
 
@@ -324,6 +324,37 @@ NFT
   fi
 
   dc --profile good down -v >/dev/null 2>&1 || true
+fi
+
+############################################################
+# Phase BYTES: ROTATION_MAX_BYTES=3000000 -> R1
+############################################################
+echo; echo "== phase bytes (R1) =="
+if [ -z "${WIREGUARD_PRIVATE_KEY:-}" ]; then
+  skip "R1 (WIREGUARD_PRIVATE_KEY not set)"
+else
+  dc --profile bytes up -d >/dev/null 2>&1 || true
+  for _ in $(seq 1 30); do
+    docker exec canary_bytes curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:8000/health 2>/dev/null && break
+    sleep 2
+  done
+  R_IDLE=$(metric canary_bytes sas_rotations_total)
+  docker exec canary_bytes curl -s -o /dev/null --max-time 30 'https://speed.cloudflare.com/__down?bytes=5000000'
+  R_AFTER=""
+  for _ in $(seq 1 20); do
+    sleep 1
+    R_AFTER=$(metric canary_bytes sas_rotations_total)
+    [ "$R_AFTER" = 1 ] && break
+  done
+  # Without more traffic, the limit must not trigger again.
+  sleep 15
+  R_LATER=$(metric canary_bytes sas_rotations_total)
+  if [ "$R_IDLE" = 0 ] && [ "$R_AFTER" = 1 ] && [ "$R_LATER" = 1 ]; then
+    pass "R1 one rotation after 5 MB with ROTATION_MAX_BYTES=3000000, none while idle"
+  else
+    fail "R1 rotations: idle=$R_IDLE after_5MB=$R_AFTER 15s_later=$R_LATER (expected 0, 1, 1)"
+  fi
+  dc --profile bytes down -v >/dev/null 2>&1 || true
 fi
 
 ############################################################
