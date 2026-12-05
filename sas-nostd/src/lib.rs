@@ -13,3 +13,9 @@ pub mod publicip;
 pub mod rtnl;
 pub mod text;
 pub mod wg;
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod linux;

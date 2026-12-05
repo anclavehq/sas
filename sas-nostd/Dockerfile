@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1
+FROM rust:alpine AS builder
+WORKDIR /app
+COPY Cargo.toml Cargo.lock ./
+COPY .cargo ./.cargo
+COPY src ./src
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    TARGET="$(rustc -vV | sed -n 's/^host: //p')" \
+    && CARGO_PROFILE_RELEASE_STRIP=false \
+       cargo build --release --locked --target "$TARGET" \
+    && BINARY="target/$TARGET/release/SAS" \
+    && UNDEFINED="$(nm -u "$BINARY")" \
+    && { [ -z "$UNDEFINED" ] || { echo "undefined symbols (no libc to provide them):" "$UNDEFINED"; exit 1; }; } \
+    && strip -o /SAS "$BINARY"
+
+FROM scratch
+COPY --from=builder /SAS /SAS
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=4 \
+  CMD ["/SAS", "healthcheck"]
+ENTRYPOINT ["/SAS"]

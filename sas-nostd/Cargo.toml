@@ -8,6 +8,11 @@ license = "MIT"
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "SAS"
+path = "src/main.rs"
+test = false
+
 [profile.dev]
 panic = "abort"
 
