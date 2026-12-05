@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
 FROM rust:alpine AS builder
+ARG FEATURES=""
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY .cargo ./.cargo
@@ -8,7 +9,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     TARGET="$(rustc -vV | sed -n 's/^host: //p')" \
     && CARGO_PROFILE_RELEASE_STRIP=false \
-       cargo build --release --locked --target "$TARGET" \
+       cargo build --release --locked --target "$TARGET" --features "$FEATURES" \
     && BINARY="target/$TARGET/release/SAS" \
     && UNDEFINED="$(nm -u "$BINARY")" \
     && { [ -z "$UNDEFINED" ] || { echo "undefined symbols (no libc to provide them):" "$UNDEFINED"; exit 1; }; } \

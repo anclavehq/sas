@@ -202,6 +202,10 @@ pub fn run(env: Env) -> ! {
     }
     #[cfg(not(test))]
     tls::libc_shim::install_stack_protector();
+    #[cfg(feature = "tls-probe")]
+    if env.first_arg() == Some(b"https-get") {
+        tls::probe::run(&env);
+    }
     log::init(env.get(b"LOG_LEVEL"));
 
     if let Err(e) = apply_baseline() {

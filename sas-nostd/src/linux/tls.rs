@@ -9,6 +9,8 @@ mod heap;
 mod hwcap;
 #[cfg(not(test))]
 pub(crate) mod libc_shim;
+#[cfg(feature = "tls-probe")]
+pub mod probe;
 mod response;
 #[cfg(not(test))]
 mod unwind;
