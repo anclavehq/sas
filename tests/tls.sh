@@ -26,7 +26,7 @@ CASES=(
 
 failures=0
 for platform in $PLATFORMS; do
-  image="sas-nostd:tls-probe-${platform#linux/}"
+  image="sas:tls-probe-${platform#linux/}"
   docker buildx build -q --platform "$platform" --build-arg FEATURES=tls-probe -t "$image" --load . >/dev/null \
     || { echo "FAIL $platform: build"; failures=$((failures + 1)); continue; }
   for case in "${CASES[@]}"; do

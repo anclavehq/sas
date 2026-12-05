@@ -1,6 +1,4 @@
-target
+/target
+/target-*
 .git
-Cargo.lock
-*.md
-docker-compose.test.yml
-tests
+.env

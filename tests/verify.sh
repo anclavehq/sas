@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# SAS — verification harness for the security properties (P1–P7).
+# SAS — verification harness for the security properties (P1–P9).
 # Place in tests/verify.sh and run from the repo root.
 #
 #   chmod +x tests/verify.sh
-#   export WIREGUARD_PRIVATE_KEY=<your_nordlynx_key>   # required for P2/P3/P4/P7
+#   export WIREGUARD_PRIVATE_KEY=<your_nordlynx_key>   # required for P2/P3/P4/P7/P8/P9
 #   ./tests/verify.sh
 #
-# Without a key: P1, P5, P6 (structural, offline) run; P2/P3/P4/P7 are SKIP.
+# Without a key: P1, P5, P6 (structural, offline) run; P2/P3/P4/P7/P8/P9 are SKIP.
 # Exit != 0 if at least one property fails.
 #
 # Host prerequisites (root): docker, jq, nsenter (util-linux), ip (iproute2),
@@ -64,6 +64,30 @@ bridge_iface(){
   [ -n "$id" ] && echo "br-${id:0:12}"
 }
 
+# Probe targets seen in clear on the bridge. Tunnel traffic is encapsulated in
+# WireGuard (UDP to the endpoint), so any packet matching this filter is a leak.
+CLEAR_FILTER='host 1.1.1.1 or host 2606:4700:4700::1111'
+
+# sealed <canary>: every probe fails AND nothing reaches the bridge in clear.
+# A failing probe alone proves nothing for IPv6 if the network has no route.
+sealed(){
+  local br pcap tpid n rc
+  br=$(bridge_iface) || return 1
+  pcap=$(mktemp)
+  tcpdump -i "$br" -nn -U -w "$pcap" "$CLEAR_FILTER" >/dev/null 2>&1 &
+  tpid=$!
+  sleep 1
+  egress_blocked "$1"; rc=$?
+  sleep 1
+  kill -INT "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null
+  n=$(tcpdump -r "$pcap" 2>/dev/null | wc -l | tr -d ' ')
+  rm -f "$pcap"
+  [ "$rc" = 0 ] && [ "${n:-1}" = 0 ]
+}
+
+vpn_endpoint(){ docker exec canary_test curl -fsS --max-time 5 \
+  http://127.0.0.1:8000/v1/vpn/status 2>/dev/null | jq -r '.endpoint // empty' 2>/dev/null; }
+
 cleanup(){ dc --profile good --profile bad down -v --remove-orphans >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
@@ -94,8 +118,8 @@ else
 fi
 
 # P1 — the DROP holds with no tunnel (all families/protocols)
-if [ -n "${BAD_PID:-}" ] && egress_blocked canary_bad; then
-  pass "P1 no egress without a tunnel — TCP v4/v6 + UDP all blocked (DROP from boot)"
+if [ -n "${BAD_PID:-}" ] && sealed canary_bad; then
+  pass "P1 no egress without a tunnel — TCP v4/v6 + UDP blocked, nothing in clear on the bridge"
 else
   fail "P1 egress possible without a tunnel (LEAK — check v6/UDP)"
 fi
@@ -126,12 +150,9 @@ dc --profile bad down -v >/dev/null 2>&1 || true
 ############################################################
 # Phase GOOD: valid config, mode A -> P2, P3, P4, P7
 ############################################################
-echo; echo "== phase good (P2, P3, P4, P7) =="
+echo; echo "== phase good (P2, P3, P4, P7, P8, P9) =="
 if [ -z "${WIREGUARD_PRIVATE_KEY:-}" ]; then
-  skip "P2 (WIREGUARD_PRIVATE_KEY not set)"
-  skip "P3 (WIREGUARD_PRIVATE_KEY not set)"
-  skip "P4 (WIREGUARD_PRIVATE_KEY not set)"
-  skip "P7 (WIREGUARD_PRIVATE_KEY not set)"
+  for p in P2 P3 P4 P7 P8 P9; do skip "$p (WIREGUARD_PRIVATE_KEY not set)"; done
 else
   dc --profile good up -d >/dev/null 2>&1 || true
 
@@ -166,7 +187,7 @@ else
   if [ -n "$GOODPID" ] && [ -n "$PUBIP" ] && egress_ok canary_test; then
     in_ns "$GOODPID" ip link set wg0 down 2>/dev/null || true
     sleep 3
-    if egress_blocked canary_test; then
+    if sealed canary_test; then
       REC=0
       for _ in $(seq 1 45); do sleep 2; if egress_ok canary_test; then REC=1; break; fi; done
       if [ "$REC" = 1 ]; then
@@ -214,6 +235,77 @@ else
     fi
   else
     skip "P7 (good container not found)"
+  fi
+
+  # P8 — POST /v1/vpn/rotate moves to another server and egress comes back.
+  # Compares the WireGuard endpoint, not the exit IP: NordVPN servers can share one.
+  if [ -n "$GOODPID" ] && egress_ok canary_test; then
+    # Rotation is ignored for 10 s after a switch (P3 may have just caused one).
+    sleep 11
+    BEFORE=$(vpn_endpoint)
+    STATUS=$(docker exec canary_test curl -s -o /dev/null -w '%{http_code}' \
+               -X POST --max-time 5 http://127.0.0.1:8000/v1/vpn/rotate 2>/dev/null || true)
+    if [ "$STATUS" != "204" ]; then
+      fail "P8 POST /v1/vpn/rotate returned HTTP $STATUS (expected 204)"
+    else
+      AFTER=""
+      for _ in $(seq 1 20); do
+        sleep 1
+        AFTER=$(vpn_endpoint)
+        [ -n "$AFTER" ] && [ "$AFTER" != "$BEFORE" ] && egress_ok canary_test && break
+        AFTER=""
+      done
+      if [ -n "$AFTER" ]; then
+        pass "P8 rotation $BEFORE -> $AFTER, egress back"
+      else
+        fail "P8 no new endpoint with working egress 20 s after rotate (was $BEFORE)"
+      fi
+    fi
+  else
+    skip "P8 (tunnel not operational)"
+  fi
+
+  # P9 — a dead server triggers failover to another one, with nothing in clear meanwhile.
+  # A server only counts as dead once its last handshake is older than
+  # HANDSHAKE_STALE_SECONDS (150 s), then 2 reconnects fail: allow 240 s.
+  # The current endpoint is dropped from a separate nft table, which SAS never touches,
+  # while 10 loops hammer 1.1.1.1 from the canary and the bridge is captured.
+  BR=$(bridge_iface || true)
+  DEAD=$(vpn_endpoint)
+  if [ -z "$GOODPID" ] || [ -z "${BR:-}" ] || [ -z "$DEAD" ] || ! egress_ok canary_test; then
+    skip "P9 (tunnel not operational or bridge not found)"
+  else
+    in_ns "$GOODPID" nft -f - <<NFT
+table ip p9_dead_server {
+  chain out { type filter hook output priority -100; ip daddr $DEAD drop; }
+}
+NFT
+    docker exec -d canary_test sh -c 'rm -f /tmp/p9_stop; for _ in 1 2 3 4 5 6 7 8 9 10; do
+        ( while [ ! -f /tmp/p9_stop ]; do curl -sk -o /dev/null --max-time 1 https://1.1.1.1; done ) &
+      done; wait'
+    PCAP=$(mktemp)
+    tcpdump -i "$BR" -nn -U -w "$PCAP" "$CLEAR_FILTER" >/dev/null 2>&1 &
+    TPID=$!
+    NEW=""
+    for _ in $(seq 1 120); do
+      sleep 2
+      NEW=$(vpn_endpoint)
+      [ -n "$NEW" ] && [ "$NEW" != "$DEAD" ] && egress_ok canary_test && break
+      NEW=""
+    done
+    sleep 3
+    docker exec canary_test touch /tmp/p9_stop 2>/dev/null || true
+    kill -INT "$TPID" 2>/dev/null; wait "$TPID" 2>/dev/null
+    N=$(tcpdump -r "$PCAP" 2>/dev/null | wc -l | tr -d ' ')
+    rm -f "$PCAP"
+    in_ns "$GOODPID" nft delete table ip p9_dead_server 2>/dev/null || true
+    if [ "${N:-1}" != 0 ]; then
+      fail "P9 LEAK during failover: $N packet(s) in clear on the bridge"
+    elif [ -z "$NEW" ]; then
+      fail "P9 no failover away from $DEAD within 240 s"
+    else
+      pass "P9 failover $DEAD -> $NEW, nothing in clear on the bridge"
+    fi
   fi
 
   dc --profile good down -v >/dev/null 2>&1 || true

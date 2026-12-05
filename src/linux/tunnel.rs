@@ -1,6 +1,6 @@
 //! Everything that changes the network state: kill switch transactions, wg0 setup and
-//! server selection. Invariant kept from the reference: the kill switch allows the new
-//! endpoint BEFORE wg0 is pointed at it, and the DROP policy is never removed.
+//! server selection. Invariant: the kill switch allows the new endpoint BEFORE wg0 is
+//! pointed at it, and the DROP policy is never removed.
 
 use super::resolve::{self, Addresses};
 use super::route::{self, Uplink, Via};

@@ -1,7 +1,7 @@
 //! Tunnel supervision, one tick per HEALTHCHECK_INTERVAL. Healthy = wg0 up AND a
-//! handshake younger than HANDSHAKE_STALE_SECONDS. Hysteresis and failover follow the
-//! reference monitor: reconfigure after RECONNECT_FAIL_THRESHOLD bad ticks, switch
-//! server after FAILOVER_THRESHOLD failed reconfigurations.
+//! handshake younger than HANDSHAKE_STALE_SECONDS. Reconfigure after
+//! RECONNECT_FAIL_THRESHOLD bad ticks, switch server after FAILOVER_THRESHOLD failed
+//! reconfigurations.
 
 use super::log::{self, Level};
 use super::resolve::{self, Addresses};
@@ -211,8 +211,8 @@ impl Monitor {
         }
     }
 
-    /// Served at once instead of on the next tick. Dropped, as in the reference, while
-    /// booting, degraded or in a grace period.
+    /// Served at once instead of on the next tick. Dropped while booting, degraded or in
+    /// a grace period.
     pub fn request_rotation(&mut self, now: u64) {
         if self.running && self.boot_probes_left == 0 && now >= self.grace_until {
             log::emit(Level::Info, "manual rotation triggered", &[]);

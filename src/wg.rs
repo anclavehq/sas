@@ -210,8 +210,8 @@ mod tests {
     type Timespec = (i64, i64);
 
     /// Payload `wg setconf` sent for the same peer (strace capture, wireguard-tools
-    /// on Alpine 3.20), minus the LISTEN_PORT and FWMARK attributes that the
-    /// reference implementation never sets.
+    /// on Alpine 3.20), minus the LISTEN_PORT and FWMARK attributes that SAS
+    /// never sets.
     const WG_SETCONF_PAYLOAD: &str = concat!(
         "01010000080002007767740024000300111111111111111111111111111111111111111111111111",
         "11111111111111110800050001000000bc000880b800008024000100222222222222222222222222",

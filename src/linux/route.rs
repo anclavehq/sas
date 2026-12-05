@@ -142,10 +142,23 @@ mod tests {
         text
     }
 
+    /// Puts the namespace back as the test found it, so the kill switch tests that run
+    /// after it still have their default route via the uplink.
+    struct Restore(Uplink);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = Command::new("ip").args(["link", "del", "wgtest0"]).output();
+            let _ = delete_route([192, 168, 77, 0], 24);
+            let _ = replace_route([0; 4], 0, Via::Gateway(self.0));
+        }
+    }
+
     #[test]
     #[ignore = "needs CAP_NET_ADMIN, kernel WireGuard and iproute2"]
     fn wireguard_link_address_and_routes_reach_the_kernel() {
         let uplink = detect_uplink().expect("container has a default route");
+        let _restore = Restore(uplink);
         let default_route = ip(&["-4", "route", "show", "default"]);
         let gateway = uplink.gateway.map(|b| b.to_string()).join(".");
         assert!(default_route.contains(&format!("via {gateway}")));
