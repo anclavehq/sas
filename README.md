@@ -22,6 +22,12 @@ Put your containers behind SAS and their traffic leaves through NordVPN, or not 
 
 Both ran on the same UGREEN NAS (arm64), with the same NordLynx key and server country. Gluetun does much more than SAS. It supports OpenVPN, dozens of providers and built-in proxies, while SAS only covers NordVPN over kernel WireGuard. The [benchmarks](docs/project/benchmarks.md) page gives the method.
 
+## Scope
+
+SAS only runs NordVPN over kernel WireGuard, behind a kill switch you can check yourself. It has no OpenVPN, no other provider, no HTTP or Shadowsocks proxy and no DNS over TLS. Each of these would add code to audit and memory to every instance. If you need one of them, use Gluetun.
+
+Its small footprint suits entry-level NAS boxes, single-board computers such as a Raspberry Pi, and clusters that run one gateway per application. [`tests/verify.sh`](tests/verify.sh) checks the kill switch, rotation and failover on a real host, so you can run it on your own machine.
+
 ## Features
 
 - **Sealed from the first instruction:** traffic is dropped before the configuration is even read, and stays dropped through reconnects and server changes.
