@@ -64,11 +64,6 @@ pub fn device_stats(ifname: &[u8]) -> Result<wg::DeviceStats, NetError> {
     Ok(stats)
 }
 
-/// Unix seconds of the newest handshake across peers; None if no handshake ever happened.
-pub fn last_handshake_unix_seconds(ifname: &[u8]) -> Result<Option<u64>, NetError> {
-    device_stats(ifname).map(|stats| stats.last_handshake)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,7 +170,10 @@ mod tests {
             assert_eq!(fields[4], "0", "no handshake yet");
             assert_eq!(fields[7], "25");
         }
-        assert_eq!(last_handshake_unix_seconds(link.0.as_bytes()), Ok(None));
+        assert_eq!(
+            device_stats(link.0.as_bytes()).map(|s| s.last_handshake),
+            Ok(None)
+        );
     }
 
     /// Both ends live in the test's network namespace: CAP_NET_ADMIN alone cannot
@@ -216,7 +214,10 @@ mod tests {
         };
         set_device(client.0.as_bytes(), &client_keys.private(), &peer).expect("set_device");
         run("ip", &["link", "set", client.0, "up"]);
-        assert_eq!(last_handshake_unix_seconds(client.0.as_bytes()), Ok(None));
+        assert_eq!(
+            device_stats(client.0.as_bytes()).map(|s| s.last_handshake),
+            Ok(None)
+        );
 
         let _ = Command::new("ping")
             .args([
@@ -233,9 +234,8 @@ mod tests {
             .output()
             .expect("ping starts");
 
-        let reported = last_handshake_unix_seconds(client.0.as_bytes())
-            .expect("dump")
-            .expect("handshake happened");
+        let stats = device_stats(client.0.as_bytes()).expect("dump");
+        let reported = stats.last_handshake.expect("handshake happened");
         let (now, _) = unix_time();
         assert!(
             now.abs_diff(reported) <= 10,
@@ -251,7 +251,6 @@ mod tests {
             .expect("number");
         assert_eq!(reported, wg_seconds);
 
-        let stats = device_stats(client.0.as_bytes()).expect("dump");
         let transfer = run("wg", &["show", client.0, "transfer"]);
         let fields: Vec<u64> = transfer
             .split('\t')
