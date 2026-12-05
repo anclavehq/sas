@@ -27,7 +27,7 @@ Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the sub
 ## What SAS does not cover
 
 - **The first milliseconds.** Docker sets up the container's network before SAS runs, and SAS closes the firewall about 20 ms later. In that window the kernel may announce the container's own address on the local network. A container that joins SAS and starts in that window could also send traffic out. Make it wait with `depends_on` and `condition: service_healthy`, as shown in [Control server](../reference/control-server.md#health-check).
-- **Pods on Kubernetes.** Containers of a pod can start before SAS has closed the firewall. Start the application once `/health` answers `200`.
+- **Pods on Kubernetes.** Containers of a pod can start before SAS has closed the firewall, unless SAS runs as a native sidecar with a startup probe, as described in [Kubernetes](../start/kubernetes.md).
 - **ARP.** The container still resolves the address of the Docker gateway on the local network. ARP does not leave that network.
 
 ## Tests
