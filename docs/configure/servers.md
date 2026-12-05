@@ -65,4 +65,4 @@ This mode also works with any WireGuard server, not only NordVPN's.
 
 When the tunnel stays down, SAS reconnects to the same server. After `FAILOVER_THRESHOLD` failed reconnects (4 by default), it switches to another server and avoids the failed one for `FAILOVER_BAD_TTL` seconds (one hour by default).
 
-To change server on a schedule, set `ROTATION_INTERVAL_SECONDS`. To change it now, call `POST /v1/vpn/rotate` on the [control server](../reference/control-server.md).
+To change server on a schedule, set `ROTATION_INTERVAL_SECONDS`. To change it after a volume of traffic, set `ROTATION_MAX_BYTES`. SAS checks the volume at each tunnel check, every `HEALTHCHECK_INTERVAL` seconds, so a server can carry a little more than the limit. To change it now, call `POST /v1/vpn/rotate` on the [control server](../reference/control-server.md).

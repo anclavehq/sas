@@ -1,0 +1,41 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --lib --tests -- -D warnings
+      # The binary is no_std with test = false: clippy --all-targets would build it with std.
+      - run: cargo clippy --locked --bins -- -D warnings
+      - run: cargo test --locked
+
+  kernel:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: nft, route and WireGuard tests against the kernel
+        run: |
+          docker run --rm --cap-add NET_ADMIN \
+            --sysctl net.ipv6.conf.default.disable_ipv6=0 \
+            -v "$PWD":/app -w /app rust:slim sh -c '
+              apt-get update -qq &&
+              apt-get install -y -qq nftables iproute2 wireguard-tools iputils-ping >/dev/null &&
+              cargo test --locked -- --ignored --test-threads=1'
+
+  tls:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - run: PLATFORMS=linux/amd64 tests/tls.sh

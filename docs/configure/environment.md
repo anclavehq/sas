@@ -31,13 +31,14 @@ Plus a server: `SERVER_COUNTRIES`, `WIREGUARD_SERVERS_FILE`, or `VPN_ENDPOINT_IP
 
 ## Firewall
 
-Lists are comma-separated. Each holds at most 32 entries.
+Lists are comma-separated. Each holds at most 32 entries, except `FIREWALL_OUTBOUND_ALLOWLIST`, which holds 16.
 
 | Variable | Meaning |
 |---|---|
 | `FIREWALL_INPUT_PORTS` | Ports reachable from your network, TCP and UDP. The control server port is always added |
 | `FIREWALL_VPN_INPUT_PORTS` | Ports reachable from the tunnel only, TCP and UDP |
 | `FIREWALL_OUTBOUND_SUBNETS` | IPv4 subnets reached directly instead of through the tunnel, such as your LAN |
+| `FIREWALL_OUTBOUND_ALLOWLIST` | The only destinations reachable through the tunnel. Empty by default, which allows any |
 
 To reach a service of a container behind SAS, publish its port on the `sas` service and list it in `FIREWALL_INPUT_PORTS`:
 
@@ -47,6 +48,22 @@ sas:
   environment:
     FIREWALL_INPUT_PORTS: 8080
 ```
+
+### Restricting what leaves through the tunnel
+
+By default a container behind SAS can reach any address through the tunnel. `FIREWALL_OUTBOUND_ALLOWLIST` limits it to a list of destinations. Use it for code you do not fully trust, such as a bot, a scraper or an AI agent. Each entry is an IPv4 address or network, with an optional port. Without a port, every port of that address is allowed. With one, TCP and UDP to that port are allowed.
+
+```yaml
+sas:
+  environment:
+    FIREWALL_OUTBOUND_ALLOWLIST: 1.1.1.1:53, 203.0.113.0/24:443, 198.51.100.7
+```
+
+Name resolution is a destination too: list your DNS server on port 53, as `1.1.1.1:53` above, or the containers cannot resolve names. Entries are IPv4 addresses, so a service whose addresses change needs its whole network listed.
+
+SAS still reaches the public IP check, its DNS server and the NordVPN API, because it marks its own connections and the allowlist lets them through. Setting that mark needs `NET_ADMIN`, which the containers sharing the network of SAS do not have.
+
+`FIREWALL_OUTBOUND_SUBNETS` is not affected: those subnets stay reachable outside the tunnel.
 
 ## Control server
 
@@ -67,5 +84,6 @@ Durations are in seconds.
 | `FAILOVER_THRESHOLD` | `4` | Failed reconnects before switching server |
 | `FAILOVER_BAD_TTL` | `3600` | How long a failed server is avoided |
 | `ROTATION_INTERVAL_SECONDS` | `0` | Switch server on a schedule. `0` turns it off |
+| `ROTATION_MAX_BYTES` | `0` | Switch server once this many bytes have gone through the current one, both directions counted. `0` turns it off |
 | `PUBLIC_IP_TTL` | `300` | How long the public address is cached |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug` |

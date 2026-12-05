@@ -1,0 +1,68 @@
+# A pod whose traffic leaves through NordVPN, or not at all.
+# SAS runs as a native sidecar (Kubernetes 1.29 or later). The kubelet starts the
+# application container only once the startup probe of SAS passes, that is once the
+# tunnel is up and its public address is verified.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sas
+stringData:
+  WIREGUARD_PRIVATE_KEY: "<your NordLynx key>"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: app
+  template:
+    metadata:
+      labels:
+        app: app
+    spec:
+      initContainers:
+        - name: sas
+          image: ghcr.io/anclavehq/sas:latest
+          restartPolicy: Always
+          env:
+            - name: SERVER_COUNTRIES
+              value: Netherlands
+            # Pod and service networks, reached outside the tunnel so that cluster DNS
+            # and the kubelet probes keep working. These are the k3s defaults.
+            - name: FIREWALL_OUTBOUND_SUBNETS
+              value: 10.42.0.0/16,10.43.0.0/16
+          envFrom:
+            - secretRef:
+                name: sas
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 1
+            failureThreshold: 120
+          # Takes the pod out of its Services while the tunnel is down. A liveness probe
+          # would restart SAS during every short outage, which gains nothing.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 5m
+              memory: 4Mi
+            limits:
+              memory: 32Mi
+      containers:
+        - name: app
+          image: nicolaka/netshoot
+          command: [sleep, infinity]

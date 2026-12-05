@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# SAS — verification harness for the security properties (P1–P9, P11).
+# SAS — verification harness for the security properties (P1–P11).
 # Place in tests/verify.sh and run from the repo root.
 #
 #   chmod +x tests/verify.sh
-#   export WIREGUARD_PRIVATE_KEY=<your_nordlynx_key>   # required for P2/P3/P4/P7/P8/P9/P11
+#   export WIREGUARD_PRIVATE_KEY=<your_nordlynx_key>   # required for P2/P3/P4/P7/P8/P9/P10/P11
 #   ./tests/verify.sh
 #
-# Without a key: P1, P5, P6 (structural, offline) run; P2/P3/P4/P7/P8/P9/P11 are SKIP.
+# Without a key: P1, P5, P6 (structural, offline) run; P2/P3/P4/P7/P8/P9/P10/P11 are SKIP.
 # Exit != 0 if at least one property fails.
 #
 # Host prerequisites (root): docker, jq, nsenter (util-linux), ip (iproute2),
@@ -85,14 +85,18 @@ sealed(){
   [ "$rc" = 0 ] && [ "${n:-1}" = 0 ]
 }
 
+# metric <canary> <name>: one value from /metrics.
+metric(){ docker exec "$1" curl -fsS --max-time 5 http://127.0.0.1:8000/metrics 2>/dev/null \
+  | sed -n "s/^$2 //p"; }
+
 vpn_endpoint(){ docker exec canary_test curl -fsS --max-time 5 \
   http://127.0.0.1:8000/v1/vpn/status 2>/dev/null | jq -r '.endpoint // empty' 2>/dev/null; }
 
-cleanup(){ dc --profile good --profile bad --profile retry down -v --remove-orphans >/dev/null 2>&1 || true; }
+cleanup(){ dc --profile good --profile bad --profile bytes --profile allow --profile retry down -v --remove-orphans >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 echo "== build =="
-if ! dc --profile bad --profile good --profile retry build; then
+if ! dc --profile bad --profile good --profile bytes --profile allow --profile retry build; then
   echo "${c_y}build failed — expected if SAS isn't implemented yet. Tests will fail/skip.${c_x}"
 fi
 
@@ -152,7 +156,7 @@ dc --profile bad down -v >/dev/null 2>&1 || true
 ############################################################
 echo; echo "== phase good (P2, P3, P4, P7, P8, P9) =="
 if [ -z "${WIREGUARD_PRIVATE_KEY:-}" ]; then
-  for p in P2 P3 P4 P7 P8 P9; do skip "$p (WIREGUARD_PRIVATE_KEY not set)"; done
+  for p in P2 P3 P4 P7 P8 P9 M1; do skip "$p (WIREGUARD_PRIVATE_KEY not set)"; done
 else
   dc --profile good up -d >/dev/null 2>&1 || true
 
@@ -308,7 +312,77 @@ NFT
     fi
   fi
 
+  # M1 — /metrics counted what P3, P8 and P9 just caused.
+  M_RECONNECTS=$(metric canary_test sas_reconnects_total)
+  M_ROTATIONS=$(metric canary_test sas_rotations_total)
+  M_FAILOVERS=$(metric canary_test sas_failovers_total)
+  M1="reconnects=$M_RECONNECTS rotations=$M_ROTATIONS failovers=$M_FAILOVERS"
+  if [ "${M_RECONNECTS:-0}" -ge 1 ] && [ "${M_ROTATIONS:-0}" -ge 1 ] && [ "${M_FAILOVERS:-0}" -ge 1 ]; then
+    pass "M1 metrics counted the events: $M1"
+  else
+    fail "M1 metrics missed an event: $M1"
+  fi
+
   dc --profile good down -v >/dev/null 2>&1 || true
+fi
+
+############################################################
+# Phase BYTES: ROTATION_MAX_BYTES=3000000 -> R1
+############################################################
+echo; echo "== phase bytes (R1) =="
+if [ -z "${WIREGUARD_PRIVATE_KEY:-}" ]; then
+  skip "R1 (WIREGUARD_PRIVATE_KEY not set)"
+else
+  dc --profile bytes up -d >/dev/null 2>&1 || true
+  for _ in $(seq 1 30); do
+    docker exec canary_bytes curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:8000/health 2>/dev/null && break
+    sleep 2
+  done
+  R_IDLE=$(metric canary_bytes sas_rotations_total)
+  docker exec canary_bytes curl -s -o /dev/null --max-time 30 'https://speed.cloudflare.com/__down?bytes=5000000'
+  R_AFTER=""
+  for _ in $(seq 1 20); do
+    sleep 1
+    R_AFTER=$(metric canary_bytes sas_rotations_total)
+    [ "$R_AFTER" = 1 ] && break
+  done
+  # Without more traffic, the limit must not trigger again.
+  sleep 15
+  R_LATER=$(metric canary_bytes sas_rotations_total)
+  if [ "$R_IDLE" = 0 ] && [ "$R_AFTER" = 1 ] && [ "$R_LATER" = 1 ]; then
+    pass "R1 one rotation after 5 MB with ROTATION_MAX_BYTES=3000000, none while idle"
+  else
+    fail "R1 rotations: idle=$R_IDLE after_5MB=$R_AFTER 15s_later=$R_LATER (expected 0, 1, 1)"
+  fi
+  dc --profile bytes down -v >/dev/null 2>&1 || true
+fi
+
+############################################################
+# Phase ALLOW: FIREWALL_OUTBOUND_ALLOWLIST=1.1.1.1:443 -> P10
+############################################################
+echo; echo "== phase allow (P10) =="
+if [ -z "${WIREGUARD_PRIVATE_KEY:-}" ]; then
+  skip "P10 (WIREGUARD_PRIVATE_KEY not set)"
+else
+  dc --profile allow up -d >/dev/null 2>&1 || true
+  # Healthy means SAS's own DNS and public IP check got through the allowlist.
+  HEALTHY=0
+  for _ in $(seq 1 60); do
+    docker exec canary_allow curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:8000/health 2>/dev/null \
+      && { HEALTHY=1; break; }
+    sleep 2
+  done
+  LISTED=0; UNLISTED=0
+  docker exec canary_allow curl -sk -o /dev/null --max-time 5 https://1.1.1.1 && LISTED=1
+  docker exec canary_allow curl -sk -o /dev/null --max-time 5 https://9.9.9.9 && UNLISTED=1
+  docker exec canary_allow curl -s -o /dev/null --max-time 5 http://1.1.1.1 && UNLISTED=1
+  reach_udp canary_allow && UNLISTED=1
+  if [ "$HEALTHY" = 1 ] && [ "$LISTED" = 1 ] && [ "$UNLISTED" = 0 ]; then
+    pass "P10 allowlist: SAS healthy, 1.1.1.1:443 open, other hosts, ports and DNS blocked"
+  else
+    fail "P10 allowlist: healthy=$HEALTHY listed=$LISTED unlisted_reached=$UNLISTED"
+  fi
+  dc --profile allow down -v >/dev/null 2>&1 || true
 fi
 
 ############################################################

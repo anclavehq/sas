@@ -30,6 +30,7 @@ fn set_receive_timeout(fd: &sys::Fd, seconds: u64) -> Result<(), Failure> {
 fn query_once(resolver: [u8; 4], name: &[u8], id: u16) -> Result<Addresses, Failure> {
     let fd = sys::socket(sys::AF_INET, sys::SOCK_DGRAM | sys::SOCK_CLOEXEC, 0)
         .map_err(|e| Failure::errno("dns socket", e))?;
+    sys::mark_own_traffic(&fd);
     sys::connect_in(
         &fd,
         &sys::SockaddrIn {

@@ -1,5 +1,7 @@
 # SAS verification harness — place at the repo root.
 # "good" profile = valid NordVPN config (mode A). "bad" profile = invalid config (fail-closed).
+# "bytes" profile = valid config with ROTATION_MAX_BYTES.
+# "allow" profile = valid config with FIREWALL_OUTBOUND_ALLOWLIST.
 # "retry" profile = valid config started while DNS is blocked in its namespace.
 # Run by tests/verify.sh. The canary shares SAS's network namespace.
 #
@@ -62,6 +64,49 @@ services:
     container_name: canary_bad
     profiles: ["bad"]
     network_mode: "service:sas_bad"
+    command: ["sleep", "infinity"]
+
+  sas_bytes:
+    build: .
+    container_name: sas_bytes
+    profiles: ["bytes"]
+    restart: "no"
+    cap_add:
+      - NET_ADMIN
+    environment:
+      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY:-}
+      - SERVER_COUNTRIES=${SERVER_COUNTRIES:-Netherlands}
+      - HEALTHCHECK_INTERVAL=5
+      - ROTATION_MAX_BYTES=3000000
+    networks:
+      - vpntest
+
+  canary_bytes:
+    image: nicolaka/netshoot
+    container_name: canary_bytes
+    profiles: ["bytes"]
+    network_mode: "service:sas_bytes"
+    command: ["sleep", "infinity"]
+
+  sas_allow:
+    build: .
+    container_name: sas_allow
+    profiles: ["allow"]
+    restart: "no"
+    cap_add:
+      - NET_ADMIN
+    environment:
+      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY:-}
+      - SERVER_COUNTRIES=${SERVER_COUNTRIES:-Netherlands}
+      - FIREWALL_OUTBOUND_ALLOWLIST=1.1.1.1:443
+    networks:
+      - vpntest
+
+  canary_allow:
+    image: nicolaka/netshoot
+    container_name: canary_allow
+    profiles: ["allow"]
+    network_mode: "service:sas_allow"
     command: ["sleep", "infinity"]
 
   # Holds the network namespace, so DNS can be blocked before SAS starts.

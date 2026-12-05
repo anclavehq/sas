@@ -27,12 +27,12 @@ Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the sub
 ## What SAS does not cover
 
 - **The first milliseconds.** Docker sets up the container's network before SAS runs, and SAS closes the firewall about 20 ms later. In that window the kernel may announce the container's own address on the local network. A container that joins SAS and starts in that window could also send traffic out. Make it wait with `depends_on` and `condition: service_healthy`, as shown in [Control server](../reference/control-server.md#health-check).
-- **Pods on Kubernetes.** Containers of a pod can start before SAS has closed the firewall. Start the application once `/health` answers `200`.
+- **Pods on Kubernetes.** Containers of a pod can start before SAS has closed the firewall, unless SAS runs as a native sidecar with a startup probe, as described in [Kubernetes](../start/kubernetes.md).
 - **ARP.** The container still resolves the address of the Docker gateway on the local network. ARP does not leave that network.
 
 ## Tests
 
-`tests/verify.sh` checks ten properties against a running container:
+`tests/verify.sh` checks eleven properties against a running container:
 
 | | Property |
 |---|---|
@@ -45,11 +45,12 @@ Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the sub
 | P7 | The hole used to find a server is fully closed once the tunnel is up |
 | P8 | `POST /v1/vpn/rotate` moves to another server and traffic comes back |
 | P9 | A dead server triggers a switch to another one, with nothing sent in clear meanwhile |
+| P10 | With `FIREWALL_OUTBOUND_ALLOWLIST`, only the listed destinations are reachable, and SAS stays healthy |
 | P11 | A start that fails because DNS is down stays sealed, then succeeds on its own once DNS is back |
 
 ```sh
 sudo ./tests/verify.sh                                          # P1, P5 and P6, no key needed
-sudo WIREGUARD_PRIVATE_KEY=<your NordLynx key> ./tests/verify.sh  # all ten
+sudo WIREGUARD_PRIVATE_KEY=<your NordLynx key> ./tests/verify.sh  # all eleven
 ```
 
 It runs on a Linux host as root and needs a Docker daemon with IPv6 networks, plus `docker`, `jq`, `nsenter`, `ip`, `nft`, `tcpdump`, `timeout` and `curl`.

@@ -10,10 +10,11 @@ use super::tunnel::{self, Target, INTERFACE};
 use super::wireguard;
 use super::{log_failure, sys, tls};
 use crate::config::Config;
-use crate::http::Status;
+use crate::http::{Metrics, Status};
 use crate::json::Parser;
 use crate::list::List;
 use crate::publicip::{self, IpInfoCollector, PublicIp};
+use crate::wg::DeviceStats;
 
 pub const MAX_BAD_SERVERS: usize = 16;
 pub const BOOT_PROBE_SECONDS: u64 = 2;
@@ -35,6 +36,14 @@ pub struct Monitor {
     public_ip: Option<(PublicIp, u64)>,
     running: bool,
     boot_probes_left: u32,
+    /// Last WireGuard figures read by `healthy`, for /metrics.
+    wg_stats: DeviceStats,
+    reconnects: u64,
+    rotations: u64,
+    failovers: u64,
+    /// Traffic already counted against ROTATION_MAX_BYTES: set when a rotation attempt
+    /// keeps the same server, so the next attempt waits for another full allowance.
+    rotation_bytes_base: u64,
 }
 
 fn fetch_public_ip(resolver: [u8; 4]) -> Option<PublicIp> {
@@ -97,6 +106,11 @@ impl Monitor {
             public_ip: None,
             running: false,
             boot_probes_left: BOOT_PROBES,
+            wg_stats: DeviceStats::default(),
+            reconnects: 0,
+            rotations: 0,
+            failovers: 0,
+            rotation_bytes_base: 0,
         }
     }
 
@@ -109,6 +123,14 @@ impl Monitor {
                 .filter(|(_, at)| now.saturating_sub(*at) < self.cfg.public_ip_ttl)
                 .map(|(ip, _)| ip),
             endpoint: Some(self.target.endpoint),
+            metrics: Metrics {
+                received_bytes: self.wg_stats.rx_bytes,
+                sent_bytes: self.wg_stats.tx_bytes,
+                last_handshake: self.wg_stats.last_handshake,
+                reconnects: self.reconnects,
+                rotations: self.rotations,
+                failovers: self.failovers,
+            },
         }
     }
 
@@ -124,7 +146,7 @@ impl Monitor {
         self.cfg.dns_address.unwrap_or(FALLBACK_RESOLVER)
     }
 
-    fn healthy(&self) -> (bool, bool) {
+    fn healthy(&mut self) -> (bool, bool) {
         let link_up = route::is_up(INTERFACE).unwrap_or_else(|e| {
             log_failure(
                 "is_up() netlink error (assuming false)",
@@ -133,9 +155,14 @@ impl Monitor {
             false
         });
         let (now, _) = sys::unix_time();
+        let stats = wireguard::device_stats(INTERFACE);
+        if let Ok(stats) = stats {
+            self.wg_stats = stats;
+        }
         let handshake_ok = matches!(
-            wireguard::last_handshake_unix_seconds(INTERFACE),
-            Ok(Some(at)) if now.saturating_sub(at) < self.cfg.handshake_stale_seconds
+            stats,
+            Ok(DeviceStats { last_handshake: Some(at), .. })
+                if now.saturating_sub(at) < self.cfg.handshake_stale_seconds
         );
         (link_up, handshake_ok)
     }
@@ -184,6 +211,10 @@ impl Monitor {
         log::emit(Level::Info, "server switched", &[("new", &ip[..len])]);
         self.target = target;
         self.grace_until = now + GRACE_SECONDS;
+        // The new peer starts from zero; the next check reads its real figures.
+        self.wg_stats.rx_bytes = 0;
+        self.wg_stats.tx_bytes = 0;
+        self.rotation_bytes_base = 0;
     }
 
     fn boot_probe(&mut self, now: u64) {
@@ -239,14 +270,28 @@ impl Monitor {
             self.running = true;
             let interval = self.cfg.rotation_interval_seconds;
             let timed = interval > 0 && now.saturating_sub(self.last_rotation) >= interval;
+            let max_bytes = self.cfg.rotation_max_bytes;
+            let traffic = self
+                .wg_stats
+                .rx_bytes
+                .saturating_add(self.wg_stats.tx_bytes);
+            let used_up =
+                max_bytes > 0 && traffic.saturating_sub(self.rotation_bytes_base) >= max_bytes;
             if timed {
                 log::emit(
                     Level::Info,
                     "rotation interval elapsed, switching server",
                     &[],
                 );
+            } else if used_up {
+                log::emit(
+                    Level::Info,
+                    "rotation byte limit reached, switching server",
+                    &[],
+                );
+                self.rotation_bytes_base = traffic;
             }
-            if timed {
+            if timed || used_up {
                 self.rotate(now);
             }
             return;
@@ -284,6 +329,7 @@ impl Monitor {
                         let _ = self.bad_servers.push((old, now));
                     }
                     log::emit(Level::Info, "failover: server dead, switching", &[]);
+                    self.failovers += 1;
                     self.switch_to(target, now);
                     self.reconnect_attempts = 0;
                     self.fails = 0;
@@ -313,6 +359,9 @@ impl Monitor {
             Err(e) => log_failure("wg0 reconfiguration failed", &e),
         }
         self.reconnect_attempts += 1;
+        self.reconnects += 1;
+        // The peer was replaced, so its byte counters start again from zero.
+        self.rotation_bytes_base = 0;
         self.fails = 0;
         self.grace_until = now + GRACE_SECONDS;
     }
@@ -327,6 +376,7 @@ impl Monitor {
             self.api_ips.as_slice(),
         ) {
             Ok(Some(target)) => {
+                self.rotations += 1;
                 self.switch_to(target, now);
                 self.last_rotation = now;
                 self.public_ip = None;

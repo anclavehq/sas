@@ -145,6 +145,7 @@ fn stopped<'a>() -> Status<'a> {
         running: false,
         public_ip: None,
         endpoint: None,
+        metrics: crate::http::Metrics::default(),
     }
 }
 
