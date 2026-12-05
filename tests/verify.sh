@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# SAS — verification harness for the security properties (P1–P9).
+# SAS — verification harness for the security properties (P1–P10).
 # Place in tests/verify.sh and run from the repo root.
 #
 #   chmod +x tests/verify.sh
-#   export WIREGUARD_PRIVATE_KEY=<your_nordlynx_key>   # required for P2/P3/P4/P7/P8/P9
+#   export WIREGUARD_PRIVATE_KEY=<your_nordlynx_key>   # required for P2/P3/P4/P7/P8/P9/P10
 #   ./tests/verify.sh
 #
-# Without a key: P1, P5, P6 (structural, offline) run; P2/P3/P4/P7/P8/P9 are SKIP.
+# Without a key: P1, P5, P6 (structural, offline) run; P2/P3/P4/P7/P8/P9/P10 are SKIP.
 # Exit != 0 if at least one property fails.
 #
 # Host prerequisites (root): docker, jq, nsenter (util-linux), ip (iproute2),
@@ -88,11 +88,11 @@ sealed(){
 vpn_endpoint(){ docker exec canary_test curl -fsS --max-time 5 \
   http://127.0.0.1:8000/v1/vpn/status 2>/dev/null | jq -r '.endpoint // empty' 2>/dev/null; }
 
-cleanup(){ dc --profile good --profile bad down -v --remove-orphans >/dev/null 2>&1 || true; }
+cleanup(){ dc --profile good --profile bad --profile allow down -v --remove-orphans >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 echo "== build =="
-if ! dc --profile bad --profile good build; then
+if ! dc --profile bad --profile good --profile allow build; then
   echo "${c_y}build failed — expected if SAS isn't implemented yet. Tests will fail/skip.${c_x}"
 fi
 
@@ -309,6 +309,34 @@ NFT
   fi
 
   dc --profile good down -v >/dev/null 2>&1 || true
+fi
+
+############################################################
+# Phase ALLOW: FIREWALL_OUTBOUND_ALLOWLIST=1.1.1.1:443 -> P10
+############################################################
+echo; echo "== phase allow (P10) =="
+if [ -z "${WIREGUARD_PRIVATE_KEY:-}" ]; then
+  skip "P10 (WIREGUARD_PRIVATE_KEY not set)"
+else
+  dc --profile allow up -d >/dev/null 2>&1 || true
+  # Healthy means SAS's own DNS and public IP check got through the allowlist.
+  HEALTHY=0
+  for _ in $(seq 1 60); do
+    docker exec canary_allow curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:8000/health 2>/dev/null \
+      && { HEALTHY=1; break; }
+    sleep 2
+  done
+  LISTED=0; UNLISTED=0
+  docker exec canary_allow curl -sk -o /dev/null --max-time 5 https://1.1.1.1 && LISTED=1
+  docker exec canary_allow curl -sk -o /dev/null --max-time 5 https://9.9.9.9 && UNLISTED=1
+  docker exec canary_allow curl -s -o /dev/null --max-time 5 http://1.1.1.1 && UNLISTED=1
+  reach_udp canary_allow && UNLISTED=1
+  if [ "$HEALTHY" = 1 ] && [ "$LISTED" = 1 ] && [ "$UNLISTED" = 0 ]; then
+    pass "P10 allowlist: SAS healthy, 1.1.1.1:443 open, other hosts, ports and DNS blocked"
+  else
+    fail "P10 allowlist: healthy=$HEALTHY listed=$LISTED unlisted_reached=$UNLISTED"
+  fi
+  dc --profile allow down -v >/dev/null 2>&1 || true
 fi
 
 ############################################################
