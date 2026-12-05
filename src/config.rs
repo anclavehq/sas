@@ -80,6 +80,8 @@ pub struct Config {
     pub handshake_stale_seconds: u64,
     pub reconnect_fail_threshold: u32,
     pub rotation_interval_seconds: u64,
+    /// Bytes sent and received through the current server before switching. 0: off.
+    pub rotation_max_bytes: u64,
     pub failover_enabled: bool,
     pub failover_threshold: u32,
     pub failover_bad_ttl: u64,
@@ -264,6 +266,7 @@ pub fn load<'a>(
         handshake_stale_seconds: tuning(get(b"HANDSHAKE_STALE_SECONDS"), 150),
         reconnect_fail_threshold: at_least_one(tuning(get(b"RECONNECT_FAIL_THRESHOLD"), 3)),
         rotation_interval_seconds: tuning(get(b"ROTATION_INTERVAL_SECONDS"), 0),
+        rotation_max_bytes: tuning(get(b"ROTATION_MAX_BYTES"), 0),
         failover_enabled: !get(b"FAILOVER_ENABLED")
             .is_some_and(|v| v.eq_ignore_ascii_case(b"false")),
         failover_threshold: at_least_one(tuning(get(b"FAILOVER_THRESHOLD"), 4)),
@@ -424,6 +427,7 @@ mod tests {
             (3, 4, 3600)
         );
         assert!(cfg.failover_enabled);
+        assert_eq!(cfg.rotation_max_bytes, 0);
     }
 
     #[test]
@@ -437,6 +441,7 @@ mod tests {
             (b"FIREWALL_OUTBOUND_SUBNETS", b"192.168.1.0/24,10.0.0.0/8"),
             (b"FAILOVER_ENABLED", b"FALSE"),
             (b"RECONNECT_FAIL_THRESHOLD", b"0"),
+            (b"ROTATION_MAX_BYTES", b"1073741824"),
         ])
         .expect("valid");
         assert!(matches!(
@@ -454,6 +459,7 @@ mod tests {
         );
         assert!(!cfg.failover_enabled);
         assert_eq!(cfg.reconnect_fail_threshold, 1);
+        assert_eq!(cfg.rotation_max_bytes, 1 << 30);
     }
 
     #[test]
