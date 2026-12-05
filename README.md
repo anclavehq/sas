@@ -22,7 +22,7 @@ Put your containers behind SAS and their traffic leaves through NordVPN, or not 
 ```yaml
 services:
   sas:
-    build: https://github.com/anclavehq/sas.git
+    image: ghcr.io/anclavehq/sas:latest
     cap_add: [NET_ADMIN]
     sysctls: [net.ipv4.conf.all.src_valid_mark=1]
     environment:
