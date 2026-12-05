@@ -23,6 +23,9 @@ services:
       - FIREWALL_INPUT_PORTS=8000
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
       - LOG_LEVEL=debug
+      # Short intervals so the failover test (P9) finishes in about a minute.
+      - HEALTHCHECK_INTERVAL=5
+      - FAILOVER_THRESHOLD=2
     networks:
       - vpntest
 
@@ -64,3 +67,8 @@ networks:
   vpntest:
     name: sas_vpntest
     driver: bridge
+    # IPv6 on the bridge, so an IPv6 leak would actually leave the container.
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: fd5a:5a5::/64

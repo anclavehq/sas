@@ -32,7 +32,7 @@ Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the sub
 
 ## Tests
 
-`tests/verify.sh` checks seven properties against a running container:
+`tests/verify.sh` checks nine properties against a running container:
 
 | | Property |
 |---|---|
@@ -43,12 +43,20 @@ Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the sub
 | P5 | An invalid configuration stays unhealthy, with no public address |
 | P6 | Killing SAS leaks nothing, and the block is back on restart |
 | P7 | The hole used to find a server is fully closed once the tunnel is up |
+| P8 | `POST /v1/vpn/rotate` moves to another server and traffic comes back |
+| P9 | A dead server triggers a switch to another one, with nothing sent in clear meanwhile |
 
 ```sh
 sudo ./tests/verify.sh                                          # P1, P5 and P6, no key needed
-sudo WIREGUARD_PRIVATE_KEY=<your NordLynx key> ./tests/verify.sh  # all seven
+sudo WIREGUARD_PRIVATE_KEY=<your NordLynx key> ./tests/verify.sh  # all nine
 ```
 
-It runs on a Linux host as root and needs `docker`, `jq`, `nsenter`, `ip`, `nft`, `tcpdump`, `timeout` and `curl`.
+It runs on a Linux host as root and needs a Docker daemon with IPv6 networks, plus `docker`, `jq`, `nsenter`, `ip`, `nft`, `tcpdump`, `timeout` and `curl`.
 
 `tests/tls.sh` checks that the HTTPS client accepts valid certificates and refuses expired, self-signed and mismatched ones.
+
+The kill switch, route and WireGuard encoders are also checked against the kernel. These tests are marked `#[ignore]` and run in a Linux container with `NET_ADMIN` and `nftables`, `iproute2`, `wireguard-tools` and `iputils-ping` installed:
+
+```sh
+cargo test -- --ignored --test-threads=1
+```
