@@ -9,12 +9,25 @@
 
 Put your containers behind SAS and their traffic leaves through NordVPN, or not at all. *Sas* is French for airlock: the container starts sealed and opens only once the tunnel is up and verified. It reads the same variables and serves the same control API as [Gluetun](https://github.com/qdm12/gluetun), for NordVPN over WireGuard.
 
+## SAS and Gluetun side by side
+
+| | SAS | Gluetun |
+|---|---|---|
+| Image size | 0.8 MB | 58.7 MB |
+| Memory at rest | 0.7 MB | 56 to 85 MB |
+| Start to first packet through the tunnel | 0.7 s | 2.0 s |
+| Threads | 1 | 13 to 14 |
+| Files in the image | 1 | about 1,600 |
+| Shell in the image | No | Yes |
+
+Both ran on the same UGREEN NAS (arm64), with the same NordLynx key and server country. Gluetun does much more than SAS. It supports OpenVPN, dozens of providers and built-in proxies, while SAS only covers NordVPN over kernel WireGuard. The [benchmarks](docs/project/benchmarks.md) page gives the method.
+
 ## Features
 
 - **Sealed from the first instruction:** traffic is dropped before the configuration is even read, and stays dropped through reconnects and server changes.
 - **Gluetun drop-in:** same environment variables and control server, so an existing compose file keeps working.
 - **Heals itself:** reconnects a dead tunnel, moves to another server when one fails, rotates on demand in 0.2 s.
-- **Tiny:** a 1.3 MB image, about 740 kB of memory and one thread.
+- **Tiny:** a 0.8 MB image, about 730 kB of memory and one thread.
 - **Nothing else inside:** one static binary on an empty image, talking to the kernel directly. No shell, no `ip`, `wg` or `nft`.
 
 ## Quickstart
