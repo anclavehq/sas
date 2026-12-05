@@ -21,7 +21,7 @@ chmod 600 .env
 ```yaml
 services:
   sas:
-    build: https://github.com/anclavehq/sas.git
+    image: ghcr.io/anclavehq/sas:latest
     cap_add: [NET_ADMIN]
     sysctls: [net.ipv4.conf.all.src_valid_mark=1]
     environment:
@@ -42,6 +42,8 @@ docker compose up -d
 ```
 
 `network_mode: service:sas` puts `app` in the network of SAS: it has no other way out. `depends_on` holds `app` back until the tunnel is up. Any container can join the same way.
+
+The image is published for `linux/amd64` and `linux/arm64`. To build it yourself instead, replace `image:` with `build: https://github.com/anclavehq/sas.git`.
 
 SAS needs `NET_ADMIN` to create the WireGuard interface and the firewall. It does not need `/dev/net/tun`.
 
