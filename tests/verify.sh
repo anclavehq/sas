@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# SAS — verification harness for the security properties (P1–P9).
+# SAS — verification harness for the security properties (P1–P9, P11).
 # Place in tests/verify.sh and run from the repo root.
 #
 #   chmod +x tests/verify.sh
-#   export WIREGUARD_PRIVATE_KEY=<your_nordlynx_key>   # required for P2/P3/P4/P7/P8/P9
+#   export WIREGUARD_PRIVATE_KEY=<your_nordlynx_key>   # required for P2/P3/P4/P7/P8/P9/P11
 #   ./tests/verify.sh
 #
-# Without a key: P1, P5, P6 (structural, offline) run; P2/P3/P4/P7/P8/P9 are SKIP.
+# Without a key: P1, P5, P6 (structural, offline) run; P2/P3/P4/P7/P8/P9/P11 are SKIP.
 # Exit != 0 if at least one property fails.
 #
 # Host prerequisites (root): docker, jq, nsenter (util-linux), ip (iproute2),
@@ -88,11 +88,11 @@ sealed(){
 vpn_endpoint(){ docker exec canary_test curl -fsS --max-time 5 \
   http://127.0.0.1:8000/v1/vpn/status 2>/dev/null | jq -r '.endpoint // empty' 2>/dev/null; }
 
-cleanup(){ dc --profile good --profile bad down -v --remove-orphans >/dev/null 2>&1 || true; }
+cleanup(){ dc --profile good --profile bad --profile retry down -v --remove-orphans >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 echo "== build =="
-if ! dc --profile bad --profile good build; then
+if ! dc --profile bad --profile good --profile retry build; then
   echo "${c_y}build failed — expected if SAS isn't implemented yet. Tests will fail/skip.${c_x}"
 fi
 
@@ -309,6 +309,41 @@ NFT
   fi
 
   dc --profile good down -v >/dev/null 2>&1 || true
+fi
+
+############################################################
+# Phase RETRY: start while DNS is down -> P11
+############################################################
+echo; echo "== phase retry (P11) =="
+if [ -z "${WIREGUARD_PRIVATE_KEY:-}" ]; then
+  skip "P11 (WIREGUARD_PRIVATE_KEY not set)"
+else
+  dc --profile retry up -d retry_ns >/dev/null 2>&1 || true
+  NS_PID=$(pid_of retry_ns)
+  # Reject DNS before SAS starts, as on a host whose network is not up yet.
+  in_ns "$NS_PID" nft -f - <<'NFT'
+table inet p11_no_dns {
+  chain out { type filter hook output priority -200; udp dport 53 reject; tcp dport 53 reject; }
+}
+NFT
+  dc --profile retry up -d >/dev/null 2>&1 || true
+  sleep 12
+  HEALTHY_WHILE_DOWN=0; SEALED=0; RECOVERED=0
+  docker exec canary_retry curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:8000/health 2>/dev/null \
+    && HEALTHY_WHILE_DOWN=1
+  sealed canary_retry && SEALED=1
+  in_ns "$NS_PID" nft delete table inet p11_no_dns
+  for _ in $(seq 1 45); do
+    sleep 2
+    docker exec canary_retry curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:8000/health 2>/dev/null \
+      && { RECOVERED=1; break; }
+  done
+  if [ "$HEALTHY_WHILE_DOWN" = 0 ] && [ "$SEALED" = 1 ] && [ "$RECOVERED" = 1 ]; then
+    pass "P11 failed start: sealed while DNS was down, healthy on its own once it came back"
+  else
+    fail "P11 failed start: healthy_while_down=$HEALTHY_WHILE_DOWN sealed=$SEALED recovered=$RECOVERED"
+  fi
+  dc --profile retry down -v >/dev/null 2>&1 || true
 fi
 
 ############################################################

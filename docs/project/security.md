@@ -32,7 +32,7 @@ Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the sub
 
 ## Tests
 
-`tests/verify.sh` checks nine properties against a running container:
+`tests/verify.sh` checks ten properties against a running container:
 
 | | Property |
 |---|---|
@@ -45,10 +45,11 @@ Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the sub
 | P7 | The hole used to find a server is fully closed once the tunnel is up |
 | P8 | `POST /v1/vpn/rotate` moves to another server and traffic comes back |
 | P9 | A dead server triggers a switch to another one, with nothing sent in clear meanwhile |
+| P11 | A start that fails because DNS is down stays sealed, then succeeds on its own once DNS is back |
 
 ```sh
 sudo ./tests/verify.sh                                          # P1, P5 and P6, no key needed
-sudo WIREGUARD_PRIVATE_KEY=<your NordLynx key> ./tests/verify.sh  # all nine
+sudo WIREGUARD_PRIVATE_KEY=<your NordLynx key> ./tests/verify.sh  # all ten
 ```
 
 It runs on a Linux host as root and needs a Docker daemon with IPv6 networks, plus `docker`, `jq`, `nsenter`, `ip`, `nft`, `tcpdump`, `timeout` and `curl`.
