@@ -178,6 +178,7 @@ impl Deadline {
 fn connect(ip: [u8; 4], deadline: &Deadline) -> Result<Fd, HttpsError> {
     let socket = sys::socket(sys::AF_INET, sys::SOCK_STREAM | sys::SOCK_CLOEXEC, 0)
         .map_err(HttpsError::Connect)?;
+    sys::mark_own_traffic(&socket);
     deadline.arm(&socket, sys::SO_SNDTIMEO)?;
     let address = sys::SockaddrIn {
         family: sys::AF_INET,

@@ -1,6 +1,7 @@
 # SAS verification harness — place at the repo root.
 # "good" profile = valid NordVPN config (mode A). "bad" profile = invalid config (fail-closed).
 # "bytes" profile = valid config with ROTATION_MAX_BYTES.
+# "allow" profile = valid config with FIREWALL_OUTBOUND_ALLOWLIST.
 # Run by tests/verify.sh. The canary shares SAS's network namespace.
 #
 # The "good" profile requires a real NordLynx key:
@@ -84,6 +85,27 @@ services:
     container_name: canary_bytes
     profiles: ["bytes"]
     network_mode: "service:sas_bytes"
+    command: ["sleep", "infinity"]
+
+  sas_allow:
+    build: .
+    container_name: sas_allow
+    profiles: ["allow"]
+    restart: "no"
+    cap_add:
+      - NET_ADMIN
+    environment:
+      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY:-}
+      - SERVER_COUNTRIES=${SERVER_COUNTRIES:-Netherlands}
+      - FIREWALL_OUTBOUND_ALLOWLIST=1.1.1.1:443
+    networks:
+      - vpntest
+
+  canary_allow:
+    image: nicolaka/netshoot
+    container_name: canary_allow
+    profiles: ["allow"]
+    network_mode: "service:sas_allow"
     command: ["sleep", "infinity"]
 
 networks:

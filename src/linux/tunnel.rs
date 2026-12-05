@@ -17,7 +17,7 @@ pub const INTERFACE: &[u8] = b"wg0";
 const KEEPALIVE_SECONDS: u16 = 25;
 /// Worst case measured by the nft tests: 66,644 bytes for 32 input ports, 32 VPN ports
 /// and 32 subnets.
-const NFT_BUFFER: usize = 68 * 1024;
+const NFT_BUFFER: usize = nft::FULL_LIMIT;
 static NFT_SCRATCH: super::scratch::Scratch<NFT_BUFFER> = super::scratch::Scratch::new();
 const API_TIMEOUT_SECONDS: u32 = 15;
 
@@ -40,6 +40,7 @@ fn apply_full(cfg: &Config, endpoint: [u8; 4]) -> Result<(), Failure> {
                     input_ports: cfg.input_ports.as_slice(),
                     vpn_input_ports: cfg.vpn_input_ports.as_slice(),
                     outbound_subnets: cfg.outbound_subnets.as_slice(),
+                    outbound_allowlist: cfg.outbound_allowlist.as_slice(),
                 },
             )
             .map_err(|_| Failure::new("full ruleset does not fit its buffer"))?;

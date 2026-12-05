@@ -150,6 +150,7 @@ pub const SOL_SOCKET: i32 = 1;
 pub const SO_REUSEADDR: i32 = 2;
 pub const SO_RCVTIMEO: i32 = 20;
 pub const SO_SNDTIMEO: i32 = 21;
+pub const SO_MARK: i32 = 36;
 pub const MSG_DONTWAIT: u32 = 0x40;
 pub const MSG_NOSIGNAL: u32 = 0x4000;
 pub const MSG_TRUNC: u32 = 0x20;
@@ -163,6 +164,19 @@ pub fn socket(domain: u16, kind: u32, protocol: i32) -> Result<Fd, Errno> {
         )?
     };
     Ok(Fd(fd as i32))
+}
+
+/// Marks a socket of SAS itself, so an outbound allowlist lets it through. SO_MARK
+/// needs CAP_NET_ADMIN: without it (the `https-get` probe of tests/tls.sh) the socket
+/// stays unmarked, which only matters when an allowlist is set, and setting one needs
+/// CAP_NET_ADMIN too.
+pub fn mark_own_traffic(fd: &Fd) {
+    let _ = setsockopt(
+        fd,
+        SOL_SOCKET,
+        SO_MARK,
+        &crate::nft::OWN_TRAFFIC_MARK.to_ne_bytes(),
+    );
 }
 
 pub fn setsockopt(fd: &Fd, level: i32, name: i32, value: &[u8]) -> Result<(), Errno> {

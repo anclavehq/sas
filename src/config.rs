@@ -4,10 +4,12 @@
 use crate::base64::decode_key;
 use crate::json::{Container, Event, Parser, Value};
 use crate::list::List;
+use crate::nft::Destination;
 use crate::text::{parse_ipv4, parse_u16, trim};
 
 pub const MAX_PORTS: usize = 32;
 pub const MAX_SUBNETS: usize = 32;
+pub const MAX_ALLOWLIST: usize = 16;
 pub const MAX_PINNED_SERVERS: usize = 32;
 pub const SERVERS_FILE_LIMIT: usize = 16 * 1024;
 const MAX_COUNTRY: usize = 64;
@@ -70,6 +72,8 @@ pub struct Config {
     pub address: Subnet,
     pub mode: ServerMode,
     pub outbound_subnets: List<Subnet, MAX_SUBNETS>,
+    /// Empty: anything may leave through the tunnel.
+    pub outbound_allowlist: List<Destination, MAX_ALLOWLIST>,
     /// Always contains the control server port: locking yourself out is unrecoverable.
     pub input_ports: List<u16, { MAX_PORTS + 1 }>,
     pub vpn_input_ports: List<u16, MAX_PORTS>,
@@ -112,6 +116,23 @@ fn parse_cidr(raw: &[u8]) -> Option<Subnet> {
         }
         None => Some((parse_ipv4(raw)?, 32)),
     }
+}
+
+/// `ip`, `ip/len`, `ip:port` or `ip/len:port`.
+fn parse_destination(raw: &[u8]) -> Option<Destination> {
+    let (network, port) = match raw.iter().rposition(|&b| b == b':') {
+        Some(colon) => {
+            let port = parse_u16(trim(&raw[colon + 1..])).filter(|&p| p != 0)?;
+            (&raw[..colon], Some(port))
+        }
+        None => (raw, None),
+    };
+    let (address, length) = parse_cidr(trim(network))?;
+    Some(Destination {
+        address,
+        length,
+        port,
+    })
 }
 
 fn parse_u64(raw: &[u8]) -> Option<u64> {
@@ -246,6 +267,15 @@ pub fn load<'a>(
             .map_err(|_| "too many FIREWALL_OUTBOUND_SUBNETS")?;
     }
 
+    let mut outbound_allowlist = List::default();
+    for item in csv(get(b"FIREWALL_OUTBOUND_ALLOWLIST")) {
+        let destination = parse_destination(item)
+            .ok_or("invalid FIREWALL_OUTBOUND_ALLOWLIST (IPv4 address or CIDR, optional :port)")?;
+        outbound_allowlist
+            .push(destination)
+            .map_err(|_| "too many FIREWALL_OUTBOUND_ALLOWLIST entries")?;
+    }
+
     Ok(Config {
         private_key,
         preshared_key,
@@ -254,6 +284,7 @@ pub fn load<'a>(
         address,
         mode,
         outbound_subnets,
+        outbound_allowlist,
         input_ports,
         vpn_input_ports: ports(
             get(b"FIREWALL_VPN_INPUT_PORTS"),
@@ -460,6 +491,68 @@ mod tests {
         assert!(!cfg.failover_enabled);
         assert_eq!(cfg.reconnect_fail_threshold, 1);
         assert_eq!(cfg.rotation_max_bytes, 1 << 30);
+    }
+
+    #[test]
+    fn outbound_allowlist_forms_are_parsed() {
+        let destination = |address, length, port| Destination {
+            address,
+            length,
+            port,
+        };
+        let cfg = load_from(&[
+            (b"WIREGUARD_PRIVATE_KEY", KEY),
+            (b"SERVER_COUNTRIES", b"NL"),
+            (
+                b"FIREWALL_OUTBOUND_ALLOWLIST",
+                b"1.1.1.1, 203.0.113.0/24, 198.51.100.7:443, 10.0.0.0/8 : 53",
+            ),
+        ])
+        .expect("valid");
+        assert_eq!(
+            cfg.outbound_allowlist.as_slice(),
+            &[
+                destination([1, 1, 1, 1], 32, None),
+                destination([203, 0, 113, 0], 24, None),
+                destination([198, 51, 100, 7], 32, Some(443)),
+                destination([10, 0, 0, 0], 8, Some(53)),
+            ]
+        );
+        let unset = load_from(&[
+            (b"WIREGUARD_PRIVATE_KEY", KEY),
+            (b"SERVER_COUNTRIES", b"NL"),
+        ])
+        .expect("valid");
+        assert!(unset.outbound_allowlist.as_slice().is_empty());
+
+        let invalid: [&[u8]; 5] = [
+            b"1.1.1.1:0",
+            b"1.1.1.1:70000",
+            b"1.1.1.1/33",
+            b"example.com:443",
+            b"[2606:4700::1111]:53",
+        ];
+        for value in invalid {
+            assert_eq!(
+                load_from(&[
+                    (b"WIREGUARD_PRIVATE_KEY", KEY),
+                    (b"SERVER_COUNTRIES", b"NL"),
+                    (b"FIREWALL_OUTBOUND_ALLOWLIST", value),
+                ]),
+                Err("invalid FIREWALL_OUTBOUND_ALLOWLIST (IPv4 address or CIDR, optional :port)"),
+                "{:?}",
+                core::str::from_utf8(value)
+            );
+        }
+        let seventeen: &'static str = "1.1.1.1,".repeat(17).leak();
+        assert_eq!(
+            load_from(&[
+                (b"WIREGUARD_PRIVATE_KEY", KEY),
+                (b"SERVER_COUNTRIES", b"NL"),
+                (b"FIREWALL_OUTBOUND_ALLOWLIST", seventeen.as_bytes()),
+            ]),
+            Err("too many FIREWALL_OUTBOUND_ALLOWLIST entries")
+        );
     }
 
     #[test]
