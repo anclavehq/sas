@@ -5,9 +5,11 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY .cargo ./.cargo
 COPY src ./src
+# Cargo skips sources older than the cached build, as after a git checkout: touch them.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
-    TARGET="$(rustc -vV | sed -n 's/^host: //p')" \
+    find src -type f -exec touch {} + \
+    && TARGET="$(rustc -vV | sed -n 's/^host: //p')" \
     && CARGO_PROFILE_RELEASE_STRIP=false \
        cargo build --release --locked --target "$TARGET" --features "$FEATURES" \
     && BINARY="target/$TARGET/release/SAS" \
