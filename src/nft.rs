@@ -504,9 +504,9 @@ pub struct FullRuleset<'a> {
     pub outbound_allowlist: &'a [Destination],
 }
 
-/// `oifname "wg0" accept`, or, with an allowlist, one accept per listed destination.
-/// On the output chain SAS's own marked sockets are also accepted.
-fn put_tunnel_egress(b: &mut Batch, chain: &[u8], allowlist: &[Destination]) {
+/// `oifname "wg0" accept`, or, with an allowlist, one accept per listed destination,
+/// plus SAS's own marked sockets when `own_traffic` is set.
+fn put_tunnel_egress(b: &mut Batch, chain: &[u8], allowlist: &[Destination], own_traffic: bool) {
     let t = KILLSWITCH_TABLE;
     if allowlist.is_empty() {
         b.add_rule(
@@ -517,7 +517,7 @@ fn put_tunnel_egress(b: &mut Batch, chain: &[u8], allowlist: &[Destination]) {
         );
         return;
     }
-    if chain == b"output" {
+    if own_traffic {
         b.add_rule(
             t,
             chain,
@@ -634,7 +634,7 @@ pub fn full<'b>(buf: &'b mut [u8], rules: &FullRuleset) -> Result<Encoded<'b>, B
         ],
         Verdict::Accept,
     );
-    put_tunnel_egress(&mut b, b"output", rules.outbound_allowlist);
+    put_tunnel_egress(&mut b, b"output", rules.outbound_allowlist, true);
     for &(address, length) in rules.outbound_subnets {
         let subnet = Ipv4Prefix { address, length };
         b.add_rule(
@@ -645,7 +645,8 @@ pub fn full<'b>(buf: &'b mut [u8], rules: &FullRuleset) -> Result<Encoded<'b>, B
         );
     }
 
-    put_tunnel_egress(&mut b, b"forward", rules.outbound_allowlist);
+    // Forwarded packets come from other hosts, never from SAS itself.
+    put_tunnel_egress(&mut b, b"forward", rules.outbound_allowlist, false);
     b.add_rule(
         t,
         b"forward",
@@ -1380,13 +1381,14 @@ mod kernel_tests {
     /// link so the send reaches the output hook and fails with EPERM. Without IPv6 in
     /// the namespace (net.ipv6.conf.default.disable_ipv6=1) the route cannot exist and
     /// the send can only fail with ENETUNREACH, which proves nothing about the ruleset.
+    fn ip(args: &[&str]) -> bool {
+        Command::new("ip")
+            .args(args)
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
     fn assert_v6_dropped() {
-        let ip = |args: &[&str]| {
-            Command::new("ip")
-                .args(args)
-                .status()
-                .is_ok_and(|status| status.success())
-        };
         let v6: SocketAddr = "[2001:db8::1]:53".parse().expect("valid address");
         let routed = ip(&["link", "add", "v6probe0", "type", "dummy"])
             && ip(&["link", "set", "v6probe0", "up"])
@@ -1557,15 +1559,10 @@ mod kernel_tests {
     #[ignore = "needs CAP_NET_ADMIN, nft and a dummy link; run in a privileged container"]
     fn allowlist_lets_only_listed_destinations_and_own_traffic_out() {
         use std::os::fd::AsRawFd;
-        let ip = |args: &[&str]| {
-            let status = Command::new("ip").args(args).status().expect("ip runs");
-            assert!(status.success(), "ip {args:?}");
-        };
-        let _ = Command::new("ip").args(["link", "del", "wg0"]).status();
-        ip(&["link", "add", "wg0", "type", "dummy"]);
-        ip(&["link", "set", "wg0", "up"]);
+        ip(&["link", "del", "wg0"]);
+        assert!(ip(&["link", "add", "wg0", "type", "dummy"]) && ip(&["link", "set", "wg0", "up"]));
         for net in ["203.0.113.0/24", "198.51.100.0/24"] {
-            ip(&["route", "replace", net, "dev", "wg0"]);
+            assert!(ip(&["route", "replace", net, "dev", "wg0"]), "route {net}");
         }
         reset();
         let mut buf = vec![0u8; FULL_LIMIT];
@@ -1595,6 +1592,6 @@ mod kernel_tests {
             .expect("marked traffic of SAS must pass");
 
         reset();
-        ip(&["link", "del", "wg0"]);
+        assert!(ip(&["link", "del", "wg0"]));
     }
 }
