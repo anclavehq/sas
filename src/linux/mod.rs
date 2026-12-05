@@ -148,34 +148,34 @@ fn stopped<'a>() -> Status<'a> {
     }
 }
 
-const BOOT_RETRY_FIRST_SECONDS: u64 = 2;
 const BOOT_RETRY_MAX_SECONDS: u64 = 60;
 
-/// A valid configuration whose boot failed, for instance because the network was not
-/// ready yet. Retried with a doubling delay; the firewall stays closed in between.
+/// A valid configuration that has not booted yet. A failed boot, for instance while the
+/// network is not ready, is retried after 2 s, then 4, 8 and so on up to 60 s, with the
+/// firewall closed in between.
 struct PendingBoot {
     cfg: Config,
+    /// Seconds until the next attempt.
     delay: u64,
 }
 
-fn retry_boot(pending: &mut PendingBoot) -> Option<Monitor> {
-    match boot(pending.cfg.clone()) {
-        Ok(monitor) => {
-            log::emit(Level::Info, "boot succeeded on retry", &[]);
-            Some(monitor)
-        }
-        Err(e) => {
-            fail_boot(&e);
-            pending.delay = (pending.delay * 2).min(BOOT_RETRY_MAX_SECONDS);
-            None
-        }
+impl PendingBoot {
+    fn new(cfg: Config) -> Self {
+        PendingBoot { cfg, delay: 1 }
     }
-}
 
-fn fail_boot(e: &Failure) {
-    log_failure("boot failed — fail-closed, will retry", e);
-    if let Err(e) = apply_baseline() {
-        log_failure("closing the bootstrap hole failed", &e);
+    fn attempt(&mut self) -> Option<Monitor> {
+        match boot(self.cfg.clone()) {
+            Ok(monitor) => Some(monitor),
+            Err(e) => {
+                log_failure("boot failed — fail-closed, will retry", &e);
+                if let Err(e) = apply_baseline() {
+                    log_failure("closing the bootstrap hole failed", &e);
+                }
+                self.delay = (self.delay * 2).min(BOOT_RETRY_MAX_SECONDS);
+                None
+            }
+        }
     }
 }
 
@@ -220,7 +220,7 @@ fn event_loop(
                 if let Some(monitor) = monitor.as_mut() {
                     monitor.tick(sys::monotonic_seconds());
                 } else if let Some(retry) = pending.as_mut() {
-                    monitor = retry_boot(retry);
+                    monitor = retry.attempt();
                     if monitor.is_some() {
                         pending = None;
                     }
@@ -261,16 +261,10 @@ pub fn run(env: Env) -> ! {
     let (bind, monitor, pending) = match config::load(|key| env.get(key), read_file) {
         Ok(cfg) => {
             let bind = cfg.control;
-            match boot(cfg.clone()) {
-                Ok(monitor) => (bind, Some(monitor), None),
-                Err(e) => {
-                    fail_boot(&e);
-                    let pending = PendingBoot {
-                        cfg,
-                        delay: BOOT_RETRY_FIRST_SECONDS,
-                    };
-                    (bind, None, Some(pending))
-                }
+            let mut pending = PendingBoot::new(cfg);
+            match pending.attempt() {
+                Some(monitor) => (bind, Some(monitor), None),
+                None => (bind, None, Some(pending)),
             }
         }
         Err(reason) => {
