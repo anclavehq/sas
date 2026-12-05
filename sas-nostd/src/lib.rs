@@ -3,6 +3,7 @@
 pub mod base64;
 pub mod config;
 pub mod dns;
+pub mod http;
 pub mod json;
 pub mod list;
 pub mod netlink;
