@@ -22,7 +22,7 @@ Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the sub
 - **DNS:** goes through the tunnel to `DNS_ADDRESS`. Nothing reaches the resolver of the Docker host once the tunnel is up.
 - **The private key:** read from the environment and never logged. The buffer that carries it to the kernel is wiped after each use.
 - **The control server:** a web page cannot switch your server, because requests with an `Origin` header are refused. It has no authentication, so keep its port private.
-- **Failure:** an invalid configuration, a lost tunnel or a crash all leave the firewall closed. A crashed SAS leaves its rules in place, and a restarted one applies them again first.
+- **Failure:** an invalid configuration, a lost tunnel or a crash all leave the firewall closed. A crashed SAS leaves its rules in place, and a restarted one applies them again first. When the configuration is valid but the start fails, for instance because the network is not ready yet, SAS keeps the firewall closed and tries again after 2 seconds, then 4, 8 and so on, up to once a minute.
 
 ## What SAS does not cover
 

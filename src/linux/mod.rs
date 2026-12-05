@@ -148,7 +148,42 @@ fn stopped<'a>() -> Status<'a> {
     }
 }
 
-fn event_loop(bind: Bind, mut monitor: Option<Monitor>) -> Result<(), Errno> {
+const BOOT_RETRY_FIRST_SECONDS: u64 = 2;
+const BOOT_RETRY_MAX_SECONDS: u64 = 60;
+
+/// A valid configuration whose boot failed, for instance because the network was not
+/// ready yet. Retried with a doubling delay; the firewall stays closed in between.
+struct PendingBoot {
+    cfg: Config,
+    delay: u64,
+}
+
+fn retry_boot(pending: &mut PendingBoot) -> Option<Monitor> {
+    match boot(pending.cfg.clone()) {
+        Ok(monitor) => {
+            log::emit(Level::Info, "boot succeeded on retry", &[]);
+            Some(monitor)
+        }
+        Err(e) => {
+            fail_boot(&e);
+            pending.delay = (pending.delay * 2).min(BOOT_RETRY_MAX_SECONDS);
+            None
+        }
+    }
+}
+
+fn fail_boot(e: &Failure) {
+    log_failure("boot failed — fail-closed, will retry", e);
+    if let Err(e) = apply_baseline() {
+        log_failure("closing the bootstrap hole failed", &e);
+    }
+}
+
+fn event_loop(
+    bind: Bind,
+    mut monitor: Option<Monitor>,
+    mut pending: Option<PendingBoot>,
+) -> Result<(), Errno> {
     let epoll = sys::epoll_create()?;
     let mut server = Server::start(bind, &epoll)?;
     log::emit(Level::Info, "control server listening", &[]);
@@ -163,7 +198,11 @@ fn event_loop(bind: Bind, mut monitor: Option<Monitor>) -> Result<(), Errno> {
     let mut armed_interval = 0;
     let mut events = [EpollEvent { events: 0, data: 0 }; EVENTS_PER_WAIT];
     loop {
-        let interval = monitor.as_ref().map_or(0, Monitor::interval);
+        let interval = match (&monitor, &pending) {
+            (Some(monitor), _) => monitor.interval(),
+            (None, Some(pending)) => pending.delay,
+            (None, None) => 0,
+        };
         if interval != armed_interval {
             sys::timerfd_set_periodic(&timer, i64::try_from(interval).unwrap_or(i64::MAX))?;
             armed_interval = interval;
@@ -180,6 +219,11 @@ fn event_loop(bind: Bind, mut monitor: Option<Monitor>) -> Result<(), Errno> {
                 let _ = sys::read(timer.0, &mut expirations);
                 if let Some(monitor) = monitor.as_mut() {
                     monitor.tick(sys::monotonic_seconds());
+                } else if let Some(retry) = pending.as_mut() {
+                    monitor = retry_boot(retry);
+                    if monitor.is_some() {
+                        pending = None;
+                    }
                 }
             } else if Server::owns(tag) {
                 let status = monitor
@@ -214,17 +258,18 @@ pub fn run(env: Env) -> ! {
     }
     log::emit(Level::Info, "kill switch DROP applied (baseline)", &[]);
 
-    let (bind, monitor) = match config::load(|key| env.get(key), read_file) {
+    let (bind, monitor, pending) = match config::load(|key| env.get(key), read_file) {
         Ok(cfg) => {
             let bind = cfg.control;
-            match boot(cfg) {
-                Ok(monitor) => (bind, Some(monitor)),
+            match boot(cfg.clone()) {
+                Ok(monitor) => (bind, Some(monitor), None),
                 Err(e) => {
-                    log_failure("boot failed — fail-closed", &e);
-                    if let Err(e) = apply_baseline() {
-                        log_failure("closing the bootstrap hole failed", &e);
-                    }
-                    (bind, None)
+                    fail_boot(&e);
+                    let pending = PendingBoot {
+                        cfg,
+                        delay: BOOT_RETRY_FIRST_SECONDS,
+                    };
+                    (bind, None, Some(pending))
                 }
             }
         }
@@ -234,11 +279,11 @@ pub fn run(env: Env) -> ! {
                 "invalid config — fail-closed",
                 &[("error", reason.as_bytes())],
             );
-            (DEFAULT_BIND, None)
+            (DEFAULT_BIND, None, None)
         }
     };
 
-    if let Err(e) = event_loop(bind, monitor) {
+    if let Err(e) = event_loop(bind, monitor, pending) {
         log_failure("control server stopped", &Failure::errno("event loop", e));
     }
     sys::park()
