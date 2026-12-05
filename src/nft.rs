@@ -1381,7 +1381,7 @@ mod kernel_tests {
     /// link so the send reaches the output hook and fails with EPERM. Without IPv6 in
     /// the namespace (net.ipv6.conf.default.disable_ipv6=1) the route cannot exist and
     /// the send can only fail with ENETUNREACH, which proves nothing about the ruleset.
-    fn ip(args: &[&str]) -> bool {
+    fn ip_command(args: &[&str]) -> bool {
         Command::new("ip")
             .args(args)
             .status()
@@ -1390,11 +1390,11 @@ mod kernel_tests {
 
     fn assert_v6_dropped() {
         let v6: SocketAddr = "[2001:db8::1]:53".parse().expect("valid address");
-        let routed = ip(&["link", "add", "v6probe0", "type", "dummy"])
-            && ip(&["link", "set", "v6probe0", "up"])
-            && ip(&["-6", "route", "replace", "2001:db8::/32", "dev", "v6probe0"]);
+        let routed = ip_command(&["link", "add", "v6probe0", "type", "dummy"])
+            && ip_command(&["link", "set", "v6probe0", "up"])
+            && ip_command(&["-6", "route", "replace", "2001:db8::/32", "dev", "v6probe0"]);
         let error = udp_send(v6).expect_err("udp over ipv6 must fail");
-        ip(&["link", "del", "v6probe0"]);
+        ip_command(&["link", "del", "v6probe0"]);
         if routed {
             assert_eq!(error.kind(), ErrorKind::PermissionDenied, "udp to {v6}");
         } else {
@@ -1559,10 +1559,16 @@ mod kernel_tests {
     #[ignore = "needs CAP_NET_ADMIN, nft and a dummy link; run in a privileged container"]
     fn allowlist_lets_only_listed_destinations_and_own_traffic_out() {
         use std::os::fd::AsRawFd;
-        ip(&["link", "del", "wg0"]);
-        assert!(ip(&["link", "add", "wg0", "type", "dummy"]) && ip(&["link", "set", "wg0", "up"]));
+        ip_command(&["link", "del", "wg0"]);
+        assert!(
+            ip_command(&["link", "add", "wg0", "type", "dummy"])
+                && ip_command(&["link", "set", "wg0", "up"])
+        );
         for net in ["203.0.113.0/24", "198.51.100.0/24"] {
-            assert!(ip(&["route", "replace", net, "dev", "wg0"]), "route {net}");
+            assert!(
+                ip_command(&["route", "replace", net, "dev", "wg0"]),
+                "route {net}"
+            );
         }
         reset();
         let mut buf = vec![0u8; FULL_LIMIT];
@@ -1592,6 +1598,6 @@ mod kernel_tests {
             .expect("marked traffic of SAS must pass");
 
         reset();
-        assert!(ip(&["link", "del", "wg0"]));
+        assert!(ip_command(&["link", "del", "wg0"]));
     }
 }
