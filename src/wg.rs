@@ -26,6 +26,8 @@ const WGPEER_A_FLAGS: u16 = 3;
 const WGPEER_A_ENDPOINT: u16 = 4;
 const WGPEER_A_PERSISTENT_KEEPALIVE_INTERVAL: u16 = 5;
 const WGPEER_A_LAST_HANDSHAKE_TIME: u16 = 6;
+const WGPEER_A_RX_BYTES: u16 = 7;
+const WGPEER_A_TX_BYTES: u16 = 8;
 const WGPEER_A_ALLOWEDIPS: u16 = 9;
 const WGPEER_F_REPLACE_ALLOWEDIPS: u32 = 1 << 1;
 
@@ -172,19 +174,50 @@ pub fn get_device<'a>(buf: &'a mut [u8], seq: u32, family: u16, ifname: &[u8]) -
     w.finish()
 }
 
-/// Newest non-zero handshake second among the peers of one GET_DEVICE dump message.
-/// The kernel spreads long peer lists over several messages, so callers fold the
-/// result of every message with `max`.
-pub fn newest_handshake_seconds(payload: &[u8]) -> Option<u64> {
-    let device = attrs(payload.get(GENL_HEADER_LEN..)?);
-    let peers = device
+/// Handshake and traffic of the peers of one GET_DEVICE dump message. The kernel
+/// spreads long peer lists over several messages, so callers fold every message with
+/// `merge`. The byte counters restart from zero when the peer is replaced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceStats {
+    /// Newest non-zero handshake, in Unix seconds.
+    pub last_handshake: Option<u64>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
+impl DeviceStats {
+    pub fn merge(self, other: DeviceStats) -> DeviceStats {
+        DeviceStats {
+            last_handshake: self.last_handshake.max(other.last_handshake),
+            rx_bytes: self.rx_bytes.saturating_add(other.rx_bytes),
+            tx_bytes: self.tx_bytes.saturating_add(other.tx_bytes),
+        }
+    }
+}
+
+pub fn device_stats(payload: &[u8]) -> DeviceStats {
+    let mut stats = DeviceStats::default();
+    let Some(device) = payload.get(GENL_HEADER_LEN..) else {
+        return stats;
+    };
+    let peers = attrs(device)
         .filter(|(kind, _)| *kind == WGDEVICE_A_PEERS)
         .flat_map(|(_, nested)| attrs(nested));
-    peers
-        .flat_map(|(_, peer)| attrs(peer))
-        .filter(|(kind, _)| *kind == WGPEER_A_LAST_HANDSHAKE_TIME)
-        .filter_map(|(_, value)| handshake_seconds(value))
-        .max()
+    for (kind, value) in peers.flat_map(|(_, peer)| attrs(peer)) {
+        match kind {
+            WGPEER_A_LAST_HANDSHAKE_TIME => {
+                stats.last_handshake = stats.last_handshake.max(handshake_seconds(value));
+            }
+            WGPEER_A_RX_BYTES => stats.rx_bytes = stats.rx_bytes.saturating_add(counter(value)),
+            WGPEER_A_TX_BYTES => stats.tx_bytes = stats.tx_bytes.saturating_add(counter(value)),
+            _ => {}
+        }
+    }
+    stats
+}
+
+fn counter(value: &[u8]) -> u64 {
+    value.try_into().map(u64::from_ne_bytes).unwrap_or_default()
 }
 
 fn handshake_seconds(timespec: &[u8]) -> Option<u64> {
@@ -205,7 +238,6 @@ mod tests {
     use crate::netlink::messages;
 
     const CTRL_ATTR_VERSION: u16 = 3;
-    const WGPEER_A_RX_BYTES: u16 = 7;
 
     type Timespec = (i64, i64);
 
@@ -351,6 +383,7 @@ mod tests {
             timespec[8..].copy_from_slice(&nanoseconds.to_ne_bytes());
             nl::attr(&mut w, WGPEER_A_LAST_HANDSHAKE_TIME, &timespec);
             nl::attr(&mut w, WGPEER_A_RX_BYTES, &7u64.to_ne_bytes());
+            nl::attr(&mut w, WGPEER_A_TX_BYTES, &5u64.to_ne_bytes());
             nl::end_nest(&mut w, peer);
         }
         nl::end_nest(&mut w, peers);
@@ -373,7 +406,7 @@ mod tests {
             let mut buf = [0u8; 1024];
             let len = device_message(&mut buf, handshakes);
             assert_eq!(
-                newest_handshake_seconds(&buf[..len]),
+                device_stats(&buf[..len]).last_handshake,
                 expected,
                 "{handshakes:?}"
             );
@@ -383,13 +416,22 @@ mod tests {
     #[test]
     fn newest_handshake_folds_across_dump_messages() {
         let parts: [&[Timespec]; 3] = [&[(10, 0)], &[(0, 0)], &[(30, 0), (20, 0)]];
-        let mut newest = None;
+        let mut stats = DeviceStats::default();
         for handshakes in parts {
             let mut buf = [0u8; 1024];
             let len = device_message(&mut buf, handshakes);
-            newest = newest.max(newest_handshake_seconds(&buf[..len]));
+            stats = stats.merge(device_stats(&buf[..len]));
         }
-        assert_eq!(newest, Some(30));
+        assert_eq!(stats.last_handshake, Some(30));
+    }
+
+    #[test]
+    fn device_stats_sums_traffic_across_peers() {
+        let mut buf = [0u8; 1024];
+        let len = device_message(&mut buf, &[(10, 0), (0, 0), (20, 0)]);
+        let stats = device_stats(&buf[..len]);
+        assert_eq!((stats.rx_bytes, stats.tx_bytes), (21, 15));
+        assert_eq!(device_stats(&buf[..2]), DeviceStats::default());
     }
 
     #[test]

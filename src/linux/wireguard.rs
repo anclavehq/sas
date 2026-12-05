@@ -47,21 +47,21 @@ pub fn set_device(ifname: &[u8], private_key: &[u8; 32], peer: &Peer) -> Result<
     socket.wait_acks(REQUEST_SEQ..REQUEST_SEQ + 1)
 }
 
-/// Unix seconds of the newest handshake across peers; None if no handshake ever happened.
-pub fn last_handshake_unix_seconds(ifname: &[u8]) -> Result<Option<u64>, NetError> {
+/// Newest handshake and total traffic across the peers of `ifname`.
+pub fn device_stats(ifname: &[u8]) -> Result<wg::DeviceStats, NetError> {
     let socket = NetlinkSocket::open(NETLINK_GENERIC)?;
     let family = wireguard_family(&socket)?;
     let mut buf = [0u8; SMALL_REQUEST_BUFFER];
     let request =
         wg::get_device(&mut buf, REQUEST_SEQ, family, ifname).ok_or(NetError::BufferTooSmall)?;
     socket.send(request)?;
-    let mut newest = None;
+    let mut stats = wg::DeviceStats::default();
     socket.read_dump(REQUEST_SEQ, |message| {
         if message.kind == family {
-            newest = newest.max(wg::newest_handshake_seconds(message.payload));
+            stats = stats.merge(wg::device_stats(message.payload));
         }
     })?;
-    Ok(newest)
+    Ok(stats)
 }
 
 #[cfg(test)]
@@ -170,7 +170,10 @@ mod tests {
             assert_eq!(fields[4], "0", "no handshake yet");
             assert_eq!(fields[7], "25");
         }
-        assert_eq!(last_handshake_unix_seconds(link.0.as_bytes()), Ok(None));
+        assert_eq!(
+            device_stats(link.0.as_bytes()).map(|s| s.last_handshake),
+            Ok(None)
+        );
     }
 
     /// Both ends live in the test's network namespace: CAP_NET_ADMIN alone cannot
@@ -211,7 +214,10 @@ mod tests {
         };
         set_device(client.0.as_bytes(), &client_keys.private(), &peer).expect("set_device");
         run("ip", &["link", "set", client.0, "up"]);
-        assert_eq!(last_handshake_unix_seconds(client.0.as_bytes()), Ok(None));
+        assert_eq!(
+            device_stats(client.0.as_bytes()).map(|s| s.last_handshake),
+            Ok(None)
+        );
 
         let _ = Command::new("ping")
             .args([
@@ -228,9 +234,8 @@ mod tests {
             .output()
             .expect("ping starts");
 
-        let reported = last_handshake_unix_seconds(client.0.as_bytes())
-            .expect("dump")
-            .expect("handshake happened");
+        let stats = device_stats(client.0.as_bytes()).expect("dump");
+        let reported = stats.last_handshake.expect("handshake happened");
         let (now, _) = unix_time();
         assert!(
             now.abs_diff(reported) <= 10,
@@ -245,5 +250,14 @@ mod tests {
             .parse()
             .expect("number");
         assert_eq!(reported, wg_seconds);
+
+        let transfer = run("wg", &["show", client.0, "transfer"]);
+        let fields: Vec<u64> = transfer
+            .split('\t')
+            .skip(1)
+            .map(|field| field.trim().parse().expect("number"))
+            .collect();
+        assert!(stats.rx_bytes > 0 && stats.tx_bytes > 0, "{stats:?}");
+        assert_eq!([stats.rx_bytes, stats.tx_bytes], fields[..], "{transfer}");
     }
 }

@@ -85,6 +85,10 @@ sealed(){
   [ "$rc" = 0 ] && [ "${n:-1}" = 0 ]
 }
 
+# metric <canary> <name>: one value from /metrics.
+metric(){ docker exec "$1" curl -fsS --max-time 5 http://127.0.0.1:8000/metrics 2>/dev/null \
+  | sed -n "s/^$2 //p"; }
+
 vpn_endpoint(){ docker exec canary_test curl -fsS --max-time 5 \
   http://127.0.0.1:8000/v1/vpn/status 2>/dev/null | jq -r '.endpoint // empty' 2>/dev/null; }
 
@@ -152,7 +156,7 @@ dc --profile bad down -v >/dev/null 2>&1 || true
 ############################################################
 echo; echo "== phase good (P2, P3, P4, P7, P8, P9) =="
 if [ -z "${WIREGUARD_PRIVATE_KEY:-}" ]; then
-  for p in P2 P3 P4 P7 P8 P9; do skip "$p (WIREGUARD_PRIVATE_KEY not set)"; done
+  for p in P2 P3 P4 P7 P8 P9 M1; do skip "$p (WIREGUARD_PRIVATE_KEY not set)"; done
 else
   dc --profile good up -d >/dev/null 2>&1 || true
 
@@ -306,6 +310,17 @@ NFT
     else
       pass "P9 failover $DEAD -> $NEW, nothing in clear on the bridge"
     fi
+  fi
+
+  # M1 — /metrics counted what P3, P8 and P9 just caused.
+  M_RECONNECTS=$(metric canary_test sas_reconnects_total)
+  M_ROTATIONS=$(metric canary_test sas_rotations_total)
+  M_FAILOVERS=$(metric canary_test sas_failovers_total)
+  M1="reconnects=$M_RECONNECTS rotations=$M_ROTATIONS failovers=$M_FAILOVERS"
+  if [ "${M_RECONNECTS:-0}" -ge 1 ] && [ "${M_ROTATIONS:-0}" -ge 1 ] && [ "${M_FAILOVERS:-0}" -ge 1 ]; then
+    pass "M1 metrics counted the events: $M1"
+  else
+    fail "M1 metrics missed an event: $M1"
   fi
 
   dc --profile good down -v >/dev/null 2>&1 || true
