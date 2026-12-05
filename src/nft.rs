@@ -48,6 +48,7 @@ const NFTA_DATA_VALUE: u16 = 1;
 const NFTA_DATA_VERDICT: u16 = 2;
 const NFTA_VERDICT_CODE: u16 = 1;
 
+const NFT_META_MARK: u32 = 3;
 const NFT_META_IIFNAME: u32 = 6;
 const NFT_META_OIFNAME: u32 = 7;
 const NFT_META_NFPROTO: u32 = 15;
@@ -72,6 +73,16 @@ pub const KILLSWITCH_TABLE: &[u8] = b"killswitch";
 const BOOTSTRAP_TABLE: &[u8] = b"ks_bootstrap";
 const NAT_TABLE: &[u8] = b"nat_ks";
 const TUNNEL_INTERFACE: &[u8] = b"wg0";
+
+/// Socket mark SAS puts on its own connections (DNS, public IP check, NordVPN API), so
+/// an outbound allowlist never blocks them. Setting SO_MARK needs CAP_NET_ADMIN, which
+/// the containers sharing the network of SAS do not have.
+pub const OWN_TRAFFIC_MARK: u32 = 0x5a5;
+
+/// Room for the largest `full` batch the configuration allows: 33 input ports (32 plus
+/// the control server's), 32 VPN input ports, 32 subnets and 16 allowlist entries with
+/// a port take 106 252 bytes.
+pub const FULL_LIMIT: usize = 104 * 1024;
 
 #[derive(Clone, Copy)]
 pub enum Verdict {
@@ -109,6 +120,15 @@ impl Ipv4Prefix {
     }
 }
 
+/// A destination reachable through the tunnel when an allowlist is set. Without a port,
+/// every protocol and port of the network is allowed; with one, TCP and UDP to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Destination {
+    pub address: [u8; 4],
+    pub length: u8,
+    pub port: Option<u16>,
+}
+
 pub struct Chain<'a> {
     pub name: &'a [u8],
     pub hook: Hook,
@@ -124,6 +144,7 @@ pub enum Match<'a> {
     DestinationAddress(Ipv4Prefix),
     SourcePort(Transport, u16),
     DestinationPort(Transport, u16),
+    Mark(u32),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -287,6 +308,10 @@ impl<'a> Batch<'a> {
             }
             Match::DestinationPort(transport, port) => {
                 self.put_port_match(*transport, DESTINATION_PORT_OFFSET, *port)
+            }
+            Match::Mark(mark) => {
+                self.put_meta(NFT_META_MARK);
+                self.put_cmp(NFT_CMP_EQ, &mark.to_ne_bytes());
             }
         }
     }
@@ -468,12 +493,72 @@ fn put_baseline(b: &mut Batch) {
     );
 }
 
+#[derive(Clone, Copy)]
 pub struct FullRuleset<'a> {
     pub endpoint: [u8; 4],
     pub endpoint_port: u16,
     pub input_ports: &'a [u16],
     pub vpn_input_ports: &'a [u16],
     pub outbound_subnets: &'a [([u8; 4], u8)],
+    /// Empty: anything may leave through the tunnel.
+    pub outbound_allowlist: &'a [Destination],
+}
+
+/// `oifname "wg0" accept`, or, with an allowlist, one accept per listed destination.
+/// On the output chain SAS's own marked sockets are also accepted.
+fn put_tunnel_egress(b: &mut Batch, chain: &[u8], allowlist: &[Destination]) {
+    let t = KILLSWITCH_TABLE;
+    if allowlist.is_empty() {
+        b.add_rule(
+            t,
+            chain,
+            &[Match::OutputInterface(TUNNEL_INTERFACE)],
+            Verdict::Accept,
+        );
+        return;
+    }
+    if chain == b"output" {
+        b.add_rule(
+            t,
+            chain,
+            &[
+                Match::OutputInterface(TUNNEL_INTERFACE),
+                Match::Mark(OWN_TRAFFIC_MARK),
+            ],
+            Verdict::Accept,
+        );
+    }
+    for destination in allowlist {
+        let to = Ipv4Prefix {
+            address: destination.address,
+            length: destination.length,
+        };
+        match destination.port {
+            None => b.add_rule(
+                t,
+                chain,
+                &[
+                    Match::OutputInterface(TUNNEL_INTERFACE),
+                    Match::DestinationAddress(to),
+                ],
+                Verdict::Accept,
+            ),
+            Some(port) => {
+                for transport in [Transport::Tcp, Transport::Udp] {
+                    b.add_rule(
+                        t,
+                        chain,
+                        &[
+                            Match::OutputInterface(TUNNEL_INTERFACE),
+                            Match::DestinationAddress(to),
+                            Match::DestinationPort(transport, port),
+                        ],
+                        Verdict::Accept,
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Full kill switch once the endpoint is known, mirroring `tests/fixtures/killswitch.nft.tmpl`:
@@ -482,7 +567,8 @@ pub struct FullRuleset<'a> {
 ///
 /// Buffer size: 3 412 bytes with no ports and no subnets, plus 552 bytes per input
 /// port, 736 per VPN input port and at most 688 per subnet (552 for a byte-aligned
-/// prefix). 32 of each take 66 644 bytes.
+/// prefix). 32 of each take 66 644 bytes. An allowlist adds at most 872 bytes per entry
+/// without a port and 2 448 per entry with one, minus 112 once: see `FULL_LIMIT`.
 pub fn full<'b>(buf: &'b mut [u8], rules: &FullRuleset) -> Result<Encoded<'b>, BuildError> {
     let t = KILLSWITCH_TABLE;
     let mut b = Batch::new(buf);
@@ -548,12 +634,7 @@ pub fn full<'b>(buf: &'b mut [u8], rules: &FullRuleset) -> Result<Encoded<'b>, B
         ],
         Verdict::Accept,
     );
-    b.add_rule(
-        t,
-        b"output",
-        &[Match::OutputInterface(TUNNEL_INTERFACE)],
-        Verdict::Accept,
-    );
+    put_tunnel_egress(&mut b, b"output", rules.outbound_allowlist);
     for &(address, length) in rules.outbound_subnets {
         let subnet = Ipv4Prefix { address, length };
         b.add_rule(
@@ -564,12 +645,7 @@ pub fn full<'b>(buf: &'b mut [u8], rules: &FullRuleset) -> Result<Encoded<'b>, B
         );
     }
 
-    b.add_rule(
-        t,
-        b"forward",
-        &[Match::OutputInterface(TUNNEL_INTERFACE)],
-        Verdict::Accept,
-    );
+    put_tunnel_egress(&mut b, b"forward", rules.outbound_allowlist);
     b.add_rule(
         t,
         b"forward",
@@ -928,6 +1004,7 @@ mod tests {
             input_ports: &[],
             vpn_input_ports: &[],
             outbound_subnets: &subnets,
+            outbound_allowlist: &[],
         };
         assert_eq!(
             full(&mut buf, &rules).err(),
@@ -944,6 +1021,7 @@ mod tests {
             input_ports: &ports[..input],
             vpn_input_ports: &ports[..vpn],
             outbound_subnets: &nets[..subnets],
+            outbound_allowlist: &[],
         };
         full(buf, &rules).expect("full ruleset fits").bytes.len()
     }
@@ -975,11 +1053,47 @@ mod tests {
             input_ports: &[1; 32],
             vpn_input_ports: &[2; 32],
             outbound_subnets: &[([10, 0, 0, 0], 8); 32],
+            outbound_allowlist: &[],
         };
         assert_eq!(
             full(&mut small, &rules).err(),
             Some(BuildError::BufferTooSmall)
         );
+    }
+
+    #[test]
+    fn largest_configuration_fits_full_limit() {
+        use crate::config::{MAX_ALLOWLIST, MAX_PORTS, MAX_SUBNETS};
+        // The control server port comes on top of MAX_PORTS input ports.
+        let input: Vec<u16> = (0..=MAX_PORTS as u16).map(|i| 1000 + i).collect();
+        let ports = &input[..MAX_PORTS];
+        let nets: Vec<([u8; 4], u8)> = (0..MAX_SUBNETS)
+            .map(|i| ([10, i as u8, 0, 0], 12))
+            .collect();
+        let destination = |port| Destination {
+            address: [203, 0, 113, 0],
+            length: 12,
+            port,
+        };
+        let size = |allowlist: &[Destination]| {
+            let mut buf = vec![0u8; FULL_LIMIT];
+            let rules = FullRuleset {
+                endpoint: [1, 2, 3, 4],
+                endpoint_port: 51820,
+                input_ports: &input,
+                vpn_input_ports: ports,
+                outbound_subnets: &nets,
+                outbound_allowlist: allowlist,
+            };
+            full(&mut buf, &rules).expect("fits FULL_LIMIT").bytes.len()
+        };
+        let base = size(&[]);
+        assert_eq!(base, 67_196);
+        assert_eq!(size(&[destination(None)]), base + 872 - 112);
+        assert_eq!(size(&[destination(Some(443))]), base + 2448 - 112);
+        let largest = size(&[destination(Some(443)); MAX_ALLOWLIST]);
+        assert_eq!(largest, 106_252);
+        assert!(largest <= FULL_LIMIT);
     }
 
     #[test]
@@ -998,6 +1112,7 @@ mod tests {
             input_ports: &[],
             vpn_input_ports: &[],
             outbound_subnets: &[],
+            outbound_allowlist: &[],
         };
         let mut bootstrap_buf = [0u8; 8192];
         let mut expected_full = vec![table, del, table, del, table, chain, chain, chain];
@@ -1151,6 +1266,7 @@ mod kernel_tests {
                 input_ports: &[],
                 vpn_input_ports: &[],
                 outbound_subnets: &[],
+                outbound_allowlist: &[],
             },
             FullRuleset {
                 endpoint: [203, 0, 113, 7],
@@ -1158,6 +1274,7 @@ mod kernel_tests {
                 input_ports: &[8000, 8081],
                 vpn_input_ports: &[6881, 51413],
                 outbound_subnets: &[],
+                outbound_allowlist: &[],
             },
             FullRuleset {
                 endpoint: ENDPOINT,
@@ -1172,6 +1289,7 @@ mod kernel_tests {
                     ([198, 51, 100, 4], 32),
                     ([0, 0, 0, 0], 0),
                 ],
+                outbound_allowlist: &[],
             },
         ]
     }
@@ -1341,6 +1459,7 @@ mod kernel_tests {
             input_ports: &[8080],
             vpn_input_ports: &[6881],
             outbound_subnets: &subnet,
+            outbound_allowlist: &[],
         };
         reset();
         let mut buf = vec![0u8; 1 << 16];
@@ -1380,5 +1499,102 @@ mod kernel_tests {
             );
         }
         reset();
+    }
+
+    const ALLOWLIST: [Destination; 2] = [
+        Destination {
+            address: [203, 0, 113, 0],
+            length: 24,
+            port: None,
+        },
+        Destination {
+            address: [198, 51, 100, 7],
+            length: 32,
+            port: Some(443),
+        },
+    ];
+
+    fn allowlist_rules() -> FullRuleset<'static> {
+        FullRuleset {
+            outbound_allowlist: &ALLOWLIST,
+            ..full_cases()[0]
+        }
+    }
+
+    #[test]
+    #[ignore = "needs CAP_NET_ADMIN and nft; run in a privileged container"]
+    fn allowlist_lists_like_nft_script() {
+        let rules = allowlist_rules();
+        reset();
+        let mut buf = vec![0u8; FULL_LIMIT];
+        apply_ours(full(&mut buf, &rules));
+        let ours = list();
+
+        let listed = rule_lines([
+            "oifname \"wg0\" ip daddr 203.0.113.0/24 accept".to_string(),
+            "oifname \"wg0\" ip daddr 198.51.100.7 tcp dport 443 accept".to_string(),
+            "oifname \"wg0\" ip daddr 198.51.100.7 udp dport 443 accept".to_string(),
+        ]);
+        let own = rule_lines([std::format!(
+            "oifname \"wg0\" meta mark {OWN_TRAFFIC_MARK:#x} accept"
+        )]);
+        let unrestricted = rule_lines(["oifname \"wg0\" accept".to_string()]);
+        let mut script = expanded_full(&FullRuleset {
+            outbound_allowlist: &[],
+            ..rules
+        });
+        let output = script.find(&unrestricted).expect("output rule");
+        script.replace_range(output..output + unrestricted.len(), &(own + &listed));
+        let forward = script.find(&unrestricted).expect("forward rule");
+        script.replace_range(forward..forward + unrestricted.len(), &listed);
+        reset();
+        nft(&["-f", "-"], Some(&script));
+        assert_eq!(ours, list());
+        reset();
+    }
+
+    #[test]
+    #[ignore = "needs CAP_NET_ADMIN, nft and a dummy link; run in a privileged container"]
+    fn allowlist_lets_only_listed_destinations_and_own_traffic_out() {
+        use std::os::fd::AsRawFd;
+        let ip = |args: &[&str]| {
+            let status = Command::new("ip").args(args).status().expect("ip runs");
+            assert!(status.success(), "ip {args:?}");
+        };
+        let _ = Command::new("ip").args(["link", "del", "wg0"]).status();
+        ip(&["link", "add", "wg0", "type", "dummy"]);
+        ip(&["link", "set", "wg0", "up"]);
+        for net in ["203.0.113.0/24", "198.51.100.0/24"] {
+            ip(&["route", "replace", net, "dev", "wg0"]);
+        }
+        reset();
+        let mut buf = vec![0u8; FULL_LIMIT];
+        apply_ours(full(&mut buf, &allowlist_rules()));
+
+        let allowed: [SocketAddr; 2] = [
+            "203.0.113.5:53".parse().expect("valid address"),
+            "198.51.100.7:443".parse().expect("valid address"),
+        ];
+        for to in allowed {
+            assert!(udp_send(to).is_ok(), "udp to {to} must pass");
+        }
+        let denied: [SocketAddr; 2] = [
+            "198.51.100.7:53".parse().expect("valid address"),
+            "198.51.100.8:443".parse().expect("valid address"),
+        ];
+        for to in denied {
+            let error = udp_send(to).expect_err("udp send must be dropped");
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied, "udp to {to}");
+        }
+
+        let own = UdpSocket::bind("0.0.0.0:0").expect("bind");
+        let fd = crate::linux::sys::Fd(own.as_raw_fd());
+        crate::linux::sys::mark_own_traffic(&fd);
+        std::mem::forget(fd);
+        own.send_to(b"probe", "198.51.100.8:443")
+            .expect("marked traffic of SAS must pass");
+
+        reset();
+        ip(&["link", "del", "wg0"]);
     }
 }
