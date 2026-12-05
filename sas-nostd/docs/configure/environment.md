@@ -1,0 +1,71 @@
+---
+title: Environment variables
+description: Every variable SAS reads, with its default.
+---
+
+SAS reads its whole configuration from environment variables, with the names Gluetun uses. An invalid value stops SAS at start with an error in the logs, and the firewall stays closed. The tuning variables are the exception: an invalid value falls back to the default.
+
+## Required
+
+| Variable | Meaning |
+|---|---|
+| `WIREGUARD_PRIVATE_KEY` | Your NordLynx private key, base64 |
+
+Plus a server: `SERVER_COUNTRIES`, `WIREGUARD_SERVERS_FILE`, or `VPN_ENDPOINT_IP` with `WIREGUARD_PUBLIC_KEY`. See [Choosing servers](servers.md).
+
+## Tunnel
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SERVER_COUNTRIES` | | Country to pick a server in. Only the first one is used |
+| `WIREGUARD_SERVERS_FILE` | | Path to a JSON list of servers |
+| `VPN_ENDPOINT_IP` | | Address of a single server |
+| `WIREGUARD_PUBLIC_KEY` | | Public key of that server |
+| `WIREGUARD_PRESHARED_KEY` | | Preshared key, base64 |
+| `VPN_ENDPOINT_PORT` | `51820` | Server port |
+| `WIREGUARD_ADDRESSES` | `10.5.0.2/32` | Address of the tunnel interface, IPv4 |
+| `WIREGUARD_MTU` | `1420` | MTU of the tunnel interface, from 576 to 65535 |
+| `DNS_ADDRESS` | `1.1.1.1` | DNS server, reached through the tunnel |
+| `VPN_SERVICE_PROVIDER` | `nordvpn` | Only `nordvpn` is accepted |
+| `VPN_TYPE` | `wireguard` | Only `wireguard` is accepted |
+
+## Firewall
+
+Lists are comma-separated. Each holds at most 32 entries.
+
+| Variable | Meaning |
+|---|---|
+| `FIREWALL_INPUT_PORTS` | Ports reachable from your network, TCP and UDP. The control server port is always added |
+| `FIREWALL_VPN_INPUT_PORTS` | Ports reachable from the tunnel only, TCP and UDP |
+| `FIREWALL_OUTBOUND_SUBNETS` | IPv4 subnets reached directly instead of through the tunnel, such as your LAN |
+
+To reach a service of a container behind SAS, publish its port on the `sas` service and list it in `FIREWALL_INPUT_PORTS`:
+
+```yaml
+sas:
+  ports: ["8080:8080"]
+  environment:
+    FIREWALL_INPUT_PORTS: 8080
+```
+
+## Control server
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HTTP_CONTROL_SERVER_ADDRESS` | `:8000` | Address of the [control server](../reference/control-server.md): `:port` or `ipv4:port` |
+
+## Tuning
+
+Durations are in seconds.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HEALTHCHECK_INTERVAL` | `15` | Time between two tunnel checks |
+| `HANDSHAKE_STALE_SECONDS` | `150` | Age past which the last WireGuard handshake counts as dead |
+| `RECONNECT_FAIL_THRESHOLD` | `3` | Failed checks before reconnecting |
+| `FAILOVER_ENABLED` | `true` | Switch server after repeated failed reconnects |
+| `FAILOVER_THRESHOLD` | `4` | Failed reconnects before switching server |
+| `FAILOVER_BAD_TTL` | `3600` | How long a failed server is avoided |
+| `ROTATION_INTERVAL_SECONDS` | `0` | Switch server on a schedule. `0` turns it off |
+| `PUBLIC_IP_TTL` | `300` | How long the public address is cached |
+| `LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug` |

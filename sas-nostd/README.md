@@ -1,0 +1,50 @@
+<h1 align="center">SAS</h1>
+
+<p align="center">
+  A WireGuard gateway for Docker that leaks nothing when the tunnel is down.<br>
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="docs/project/benchmarks.md">Benchmarks</a> ·
+  <a href="docs/project/security.md">Security</a>
+</p>
+
+Put your containers behind SAS and their traffic leaves through NordVPN, or not at all. *Sas* is French for airlock: the container starts sealed and opens only once the tunnel is up and verified. It reads the same variables and serves the same control API as [Gluetun](https://github.com/qdm12/gluetun), for NordVPN over WireGuard.
+
+## Features
+
+- **Sealed from the first instruction:** traffic is dropped before the configuration is even read, and stays dropped through reconnects and server changes.
+- **Gluetun drop-in:** same environment variables and control server, so an existing compose file keeps working.
+- **Heals itself:** reconnects a dead tunnel, moves to another server when one fails, rotates on demand in 0.2 s.
+- **Tiny:** a 1.3 MB image, about 740 kB of memory and one thread.
+- **Nothing else inside:** one static binary on an empty image, talking to the kernel directly. No shell, no `ip`, `wg` or `nft`.
+
+## Quickstart
+
+```yaml
+services:
+  sas:
+    build: https://github.com/anclavehq/sas.git
+    cap_add: [NET_ADMIN]
+    sysctls: [net.ipv4.conf.all.src_valid_mark=1]
+    environment:
+      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_PRIVATE_KEY}
+      SERVER_COUNTRIES: Netherlands
+
+  app:
+    image: nicolaka/netshoot
+    network_mode: service:sas
+    depends_on:
+      sas:
+        condition: service_healthy
+    command: sleep infinity
+```
+
+```sh
+WIREGUARD_PRIVATE_KEY=<your NordLynx key> docker compose up -d
+docker compose exec app curl -s https://ipinfo.io/ip
+```
+
+The second command prints a NordVPN address. See the [quickstart](docs/start/quickstart.md) to get a NordLynx key and check that nothing leaks.
+
+## License
+
+SAS is free software under the [MIT license](LICENSE).
