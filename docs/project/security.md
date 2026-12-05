@@ -22,7 +22,7 @@ Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the sub
 - **DNS:** goes through the tunnel to `DNS_ADDRESS`. Nothing reaches the resolver of the Docker host once the tunnel is up.
 - **The private key:** read from the environment and never logged. The buffer that carries it to the kernel is wiped after each use.
 - **The control server:** a web page cannot switch your server, because requests with an `Origin` header are refused. It has no authentication, so keep its port private.
-- **Failure:** an invalid configuration, a lost tunnel or a crash all leave the firewall closed. A crashed SAS leaves its rules in place, and a restarted one applies them again first.
+- **Failure:** an invalid configuration, a lost tunnel or a crash all leave the firewall closed. A crashed SAS leaves its rules in place, and a restarted one applies them again first. When the configuration is valid but the start fails, for instance because the network is not ready yet, SAS keeps the firewall closed and tries again after 2 seconds, then 4, 8 and so on, up to once a minute.
 
 ## What SAS does not cover
 
@@ -32,7 +32,7 @@ Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the sub
 
 ## Tests
 
-`tests/verify.sh` checks ten properties against a running container:
+`tests/verify.sh` checks eleven properties against a running container:
 
 | | Property |
 |---|---|
@@ -46,10 +46,11 @@ Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the sub
 | P8 | `POST /v1/vpn/rotate` moves to another server and traffic comes back |
 | P9 | A dead server triggers a switch to another one, with nothing sent in clear meanwhile |
 | P10 | With `FIREWALL_OUTBOUND_ALLOWLIST`, only the listed destinations are reachable, and SAS stays healthy |
+| P11 | A start that fails because DNS is down stays sealed, then succeeds on its own once DNS is back |
 
 ```sh
 sudo ./tests/verify.sh                                          # P1, P5 and P6, no key needed
-sudo WIREGUARD_PRIVATE_KEY=<your NordLynx key> ./tests/verify.sh  # all ten
+sudo WIREGUARD_PRIVATE_KEY=<your NordLynx key> ./tests/verify.sh  # all eleven
 ```
 
 It runs on a Linux host as root and needs a Docker daemon with IPv6 networks, plus `docker`, `jq`, `nsenter`, `ip`, `nft`, `tcpdump`, `timeout` and `curl`.

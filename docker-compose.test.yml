@@ -2,6 +2,7 @@
 # "good" profile = valid NordVPN config (mode A). "bad" profile = invalid config (fail-closed).
 # "bytes" profile = valid config with ROTATION_MAX_BYTES.
 # "allow" profile = valid config with FIREWALL_OUTBOUND_ALLOWLIST.
+# "retry" profile = valid config started while DNS is blocked in its namespace.
 # Run by tests/verify.sh. The canary shares SAS's network namespace.
 #
 # The "good" profile requires a real NordLynx key:
@@ -106,6 +107,34 @@ services:
     container_name: canary_allow
     profiles: ["allow"]
     network_mode: "service:sas_allow"
+    command: ["sleep", "infinity"]
+
+  # Holds the network namespace, so DNS can be blocked before SAS starts.
+  retry_ns:
+    image: alpine
+    container_name: retry_ns
+    profiles: ["retry"]
+    command: ["sleep", "infinity"]
+    networks:
+      - vpntest
+
+  sas_retry:
+    build: .
+    container_name: sas_retry
+    profiles: ["retry"]
+    restart: "no"
+    network_mode: "service:retry_ns"
+    cap_add:
+      - NET_ADMIN
+    environment:
+      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY:-}
+      - SERVER_COUNTRIES=${SERVER_COUNTRIES:-Netherlands}
+
+  canary_retry:
+    image: nicolaka/netshoot
+    container_name: canary_retry
+    profiles: ["retry"]
+    network_mode: "service:retry_ns"
     command: ["sleep", "infinity"]
 
 networks:
