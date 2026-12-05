@@ -7,6 +7,7 @@ description: Run SAS, configure it and understand what it guarantees.
 
 - [Quickstart](start/quickstart.md): run SAS with Docker Compose and check that nothing leaks.
 - [Moving from Gluetun](start/gluetun.md): what carries over and what does not.
+- [Kubernetes](start/kubernetes.md): run SAS as a sidecar that a pod waits for.
 
 ## Configure
 
