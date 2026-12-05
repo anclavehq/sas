@@ -41,6 +41,9 @@ pub struct Monitor {
     reconnects: u64,
     rotations: u64,
     failovers: u64,
+    /// Traffic already counted against ROTATION_MAX_BYTES: set when a rotation attempt
+    /// keeps the same server, so the next attempt waits for another full allowance.
+    rotation_bytes_base: u64,
 }
 
 fn fetch_public_ip(resolver: [u8; 4]) -> Option<PublicIp> {
@@ -107,6 +110,7 @@ impl Monitor {
             reconnects: 0,
             rotations: 0,
             failovers: 0,
+            rotation_bytes_base: 0,
         }
     }
 
@@ -210,6 +214,7 @@ impl Monitor {
         // The new peer starts from zero; the next check reads its real figures.
         self.wg_stats.rx_bytes = 0;
         self.wg_stats.tx_bytes = 0;
+        self.rotation_bytes_base = 0;
     }
 
     fn boot_probe(&mut self, now: u64) {
@@ -265,14 +270,28 @@ impl Monitor {
             self.running = true;
             let interval = self.cfg.rotation_interval_seconds;
             let timed = interval > 0 && now.saturating_sub(self.last_rotation) >= interval;
+            let max_bytes = self.cfg.rotation_max_bytes;
+            let traffic = self
+                .wg_stats
+                .rx_bytes
+                .saturating_add(self.wg_stats.tx_bytes);
+            let used_up =
+                max_bytes > 0 && traffic.saturating_sub(self.rotation_bytes_base) >= max_bytes;
             if timed {
                 log::emit(
                     Level::Info,
                     "rotation interval elapsed, switching server",
                     &[],
                 );
+            } else if used_up {
+                log::emit(
+                    Level::Info,
+                    "rotation byte limit reached, switching server",
+                    &[],
+                );
+                self.rotation_bytes_base = traffic;
             }
-            if timed {
+            if timed || used_up {
                 self.rotate(now);
             }
             return;
@@ -341,6 +360,8 @@ impl Monitor {
         }
         self.reconnect_attempts += 1;
         self.reconnects += 1;
+        // The peer was replaced, so its byte counters start again from zero.
+        self.rotation_bytes_base = 0;
         self.fails = 0;
         self.grace_until = now + GRACE_SECONDS;
     }

@@ -67,5 +67,6 @@ Durations are in seconds.
 | `FAILOVER_THRESHOLD` | `4` | Failed reconnects before switching server |
 | `FAILOVER_BAD_TTL` | `3600` | How long a failed server is avoided |
 | `ROTATION_INTERVAL_SECONDS` | `0` | Switch server on a schedule. `0` turns it off |
+| `ROTATION_MAX_BYTES` | `0` | Switch server once this many bytes have gone through the current one, both directions counted. `0` turns it off |
 | `PUBLIC_IP_TTL` | `300` | How long the public address is cached |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug` |
