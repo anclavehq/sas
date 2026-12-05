@@ -261,10 +261,12 @@ mod tests {
         );
     }
 
+    type PickCase = (&'static [[u8; 4]], u32, [u8; 4]);
+
     #[test]
     fn pick_skips_excluded_and_falls_back_to_first() {
         let ips = [[1, 1, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3]];
-        let cases: [(&[[u8; 4]], u32, [u8; 4]); 4] = [
+        let cases: [PickCase; 4] = [
             (&[], 4, [2, 2, 2, 2]),
             (&[[1, 1, 1, 1]], 0, [2, 2, 2, 2]),
             (&[[1, 1, 1, 1], [2, 2, 2, 2]], 7, [3, 3, 3, 3]),
