@@ -23,7 +23,7 @@ Plus a server: `SERVER_COUNTRIES`, `WIREGUARD_CONF_DIR`, `WIREGUARD_SERVERS_FILE
 | `VPN_ENDPOINT_IP` | | Address of a single server |
 | `WIREGUARD_PUBLIC_KEY` | | Public key of that server |
 | `WIREGUARD_PRESHARED_KEY` | | Preshared key, base64 |
-| `VPN_ENDPOINT_PORT` | `51820` | Server port |
+| `VPN_ENDPOINT_PORT` | `51820` | Server port. A servers file entry or a wg-quick file sets its own |
 | `WIREGUARD_ADDRESSES` | `10.5.0.2/32` | Address of the tunnel interface, IPv4. With `WIREGUARD_CONF_DIR`, the files' `Address` |
 | `WIREGUARD_MTU` | `1420` | MTU of the tunnel interface, from 576 to 65535 |
 | `DNS_ADDRESS` | `1.1.1.1` | DNS server, reached through the tunnel. With `WIREGUARD_CONF_DIR`, the files' `DNS` |

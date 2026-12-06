@@ -30,14 +30,14 @@ pub struct Target {
     pub preshared_key: Option<[u8; 32]>,
 }
 
-fn apply_full(cfg: &Config, endpoint: [u8; 4]) -> Result<(), Failure> {
+fn apply_full(cfg: &Config, target: &Target) -> Result<(), Failure> {
     NFT_SCRATCH
         .with(|buf| {
             let batch = nft::full(
                 buf,
                 &FullRuleset {
-                    endpoint,
-                    endpoint_port: cfg.endpoint_port,
+                    endpoint: target.endpoint,
+                    endpoint_port: target.port,
                     input_ports: cfg.input_ports.as_slice(),
                     vpn_input_ports: cfg.vpn_input_ports.as_slice(),
                     outbound_subnets: cfg.outbound_subnets.as_slice(),
@@ -70,10 +70,10 @@ fn open_api_hole(api_ips: &[[u8; 4]]) -> Result<(), Failure> {
     apply_bootstrap(|buf| nft::bootstrap_api_only(buf, api_ips))
 }
 
-/// Allows `endpoint` only. If that transaction fails the baseline goes back in, so a
-/// bootstrap hole never outlives a failed close.
-pub fn seal(cfg: &Config, endpoint: [u8; 4]) -> Result<(), Failure> {
-    apply_full(cfg, endpoint).inspect_err(|_| {
+/// Allows `target`'s endpoint and port only. If that transaction fails the baseline
+/// goes back in, so a bootstrap hole never outlives a failed close.
+pub fn seal(cfg: &Config, target: &Target) -> Result<(), Failure> {
+    apply_full(cfg, target).inspect_err(|_| {
         if let Err(e) = super::apply_baseline() {
             super::log_failure("baseline fallback failed", &e);
         }
@@ -287,7 +287,7 @@ pub fn rotate(
             match resolved {
                 Ok(Some(target)) if !exclude.contains(&target.endpoint) => Some(target),
                 other => {
-                    seal(cfg, current.endpoint)?;
+                    seal(cfg, current)?;
                     return other.map(|_| None);
                 }
             }
@@ -296,11 +296,11 @@ pub fn rotate(
     let Some(target) = candidate.filter(|t| !exclude.contains(&t.endpoint)) else {
         return Ok(None);
     };
-    seal(cfg, target.endpoint).inspect_err(|_| {
-        let _ = seal(cfg, current.endpoint);
+    seal(cfg, &target).inspect_err(|_| {
+        let _ = seal(cfg, current);
     })?;
     if let Err(e) = setup(cfg, &target, uplink) {
-        seal(cfg, current.endpoint)?;
+        seal(cfg, current)?;
         if let Err(rollback) = setup(cfg, current, uplink) {
             super::log_failure("rollback to the current server failed", &rollback);
         }

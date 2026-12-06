@@ -48,7 +48,7 @@ Each file keeps its own private key, so `WIREGUARD_PRIVATE_KEY` is not needed. S
 
 All files must share the same `Address` and `DNS`, since those belong to the tunnel interface. A file with several `[Peer]` sections is rejected. When a file is invalid, SAS logs its name and stays sealed.
 
-The kill switch only lets the tunnel through on `VPN_ENDPOINT_PORT` (`51820` by default). Use files whose `Endpoint` port matches it.
+Each file's `Endpoint` port is used as is, for the tunnel and for the kill switch. `VPN_ENDPOINT_PORT` is ignored in this mode.
 
 ### ProtonVPN
 

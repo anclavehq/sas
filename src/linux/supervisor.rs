@@ -346,7 +346,7 @@ impl Monitor {
             "reconfiguring wg0 (routes + peer, same server)",
             &[],
         );
-        let reconfigured = tunnel::seal(&self.cfg, self.target.endpoint)
+        let reconfigured = tunnel::seal(&self.cfg, &self.target)
             .and_then(|()| tunnel::setup(&self.cfg, &self.target, self.uplink));
         match reconfigured {
             Ok(()) => log::emit(

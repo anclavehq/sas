@@ -4,9 +4,10 @@
 # needed. Requires docker and a kernel with WireGuard.
 #
 # The directory holds a file for an unreachable server and one for the live peer, each
-# with its own private key, and the peer only accepts the live file's key. SAS must end
-# up on the live peer, serve a healthy tunnel, and keep traffic sealed once the peer
-# goes away.
+# with its own private key, and the peer only accepts the live file's key. The live peer
+# listens on another port than VPN_ENDPOINT_PORT, so the kill switch must follow the
+# file. SAS must end up on the live peer, serve a healthy tunnel, and keep traffic
+# sealed once the peer goes away.
 
 set -euo pipefail
 
@@ -15,6 +16,7 @@ SUBNET=172.30.99.0/24
 LIVE_IP=172.30.99.10
 DEAD_IP=172.30.99.11
 SAS_IP=172.30.99.20
+LIVE_PORT=51821
 WAIT_SECONDS=90
 # Under the repository: Docker Desktop does not share the system temporary directory.
 mkdir -p target
@@ -54,19 +56,19 @@ docker run -d --name sas_confdir_peer --network "$NET" --ip "$LIVE_IP" \
   --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 sas-wgpeer sh -c "
     echo '$PEER_KEY' > /tmp/key &&
     ip link add wg0 type wireguard &&
-    wg set wg0 listen-port 51820 private-key /tmp/key peer '$LIVE_PUB' allowed-ips 10.2.0.2/32 &&
+    wg set wg0 listen-port $LIVE_PORT private-key /tmp/key peer '$LIVE_PUB' allowed-ips 10.2.0.2/32 &&
     ip addr add 10.2.0.1/24 dev wg0 &&
     ip link set wg0 up &&
     iptables -t nat -A POSTROUTING -s 10.2.0.0/24 -o eth0 -j MASQUERADE &&
     exec sleep infinity" >/dev/null
 
 conf() {
-  printf '[Interface]\n# Key for sas\nPrivateKey = %s\nAddress = 10.2.0.2/32, fd00::2/128\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = %s:51820\n' \
-    "$1" "$PEER_PUB" "$2"
+  printf '[Interface]\n# Key for sas\nPrivateKey = %s\nAddress = 10.2.0.2/32, fd00::2/128\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = %s:%s\n' \
+    "$1" "$PEER_PUB" "$2" "$3"
 }
 mkdir "$WORK/conf"
-conf "$LIVE_KEY" "$LIVE_IP" >"$WORK/conf/live.conf"
-conf "$DEAD_KEY" "$DEAD_IP" >"$WORK/conf/dead.conf"
+conf "$LIVE_KEY" "$LIVE_IP" "$LIVE_PORT" >"$WORK/conf/live.conf"
+conf "$DEAD_KEY" "$DEAD_IP" 51820 >"$WORK/conf/dead.conf"
 echo "not a WireGuard file" >"$WORK/conf/README.md"
 chmod -R a+rX "$WORK"
 

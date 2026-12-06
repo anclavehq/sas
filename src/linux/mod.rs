@@ -141,7 +141,7 @@ fn boot(cfg: Config) -> Result<Monitor, Failure> {
     }
     let target = tunnel::select(&cfg, &[], api_ips.as_slice())?
         .ok_or(Failure::new("no server available"))?;
-    tunnel::seal(&cfg, target.endpoint)?;
+    tunnel::seal(&cfg, &target)?;
     let uplink = route::detect_uplink().map_err(|e| Failure::net("detect default route", e))?;
     tunnel::setup(&cfg, &target, uplink)?;
     let mut ip = [0u8; 16];
