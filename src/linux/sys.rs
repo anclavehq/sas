@@ -57,27 +57,35 @@ mod nr {
 #[cfg(target_arch = "x86_64")]
 pub(crate) unsafe fn raw(n: usize, a: [usize; 6]) -> isize {
     let ret: isize;
-    asm!(
-        "syscall",
-        inlateout("rax") n as isize => ret,
-        in("rdi") a[0], in("rsi") a[1], in("rdx") a[2],
-        in("r10") a[3], in("r8") a[4], in("r9") a[5],
-        lateout("rcx") _, lateout("r11") _,
-        options(nostack),
-    );
+    // SAFETY: the caller upholds the syscall's contract; the kernel clobbers only rcx,
+    // r11 and rax, which are declared, and touches no Rust stack memory.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") n as isize => ret,
+            in("rdi") a[0], in("rsi") a[1], in("rdx") a[2],
+            in("r10") a[3], in("r8") a[4], in("r9") a[5],
+            lateout("rcx") _, lateout("r11") _,
+            options(nostack),
+        );
+    }
     ret
 }
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) unsafe fn raw(n: usize, a: [usize; 6]) -> isize {
     let ret: isize;
-    asm!(
-        "svc 0",
-        in("x8") n,
-        inlateout("x0") a[0] as isize => ret,
-        in("x1") a[1], in("x2") a[2], in("x3") a[3], in("x4") a[4], in("x5") a[5],
-        options(nostack),
-    );
+    // SAFETY: the caller upholds the syscall's contract; the kernel clobbers only x0,
+    // which is declared, and touches no Rust stack memory.
+    unsafe {
+        asm!(
+            "svc 0",
+            in("x8") n,
+            inlateout("x0") a[0] as isize => ret,
+            in("x1") a[1], in("x2") a[2], in("x3") a[3], in("x4") a[4], in("x5") a[5],
+            options(nostack),
+        );
+    }
     ret
 }
 
@@ -92,7 +100,8 @@ fn check(ret: isize) -> Result<usize, Errno> {
 /// # Safety
 /// Pointer arguments must be valid for the access the syscall performs.
 unsafe fn call(n: usize, a: [usize; 6]) -> Result<usize, Errno> {
-    check(raw(n, a))
+    // SAFETY: the caller upholds the same contract as `raw`.
+    check(unsafe { raw(n, a) })
 }
 
 pub fn exit(code: i32) -> ! {

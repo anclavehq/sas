@@ -173,10 +173,8 @@ impl Monitor {
             .public_ip
             .as_ref()
             .is_none_or(|(_, at)| now.saturating_sub(*at) >= half_ttl);
-        if due {
-            if let Some(ip) = fetch_public_ip(self.resolver()) {
-                self.public_ip = Some((ip, now));
-            }
+        if due && let Some(ip) = fetch_public_ip(self.resolver()) {
+            self.public_ip = Some((ip, now));
         }
     }
 

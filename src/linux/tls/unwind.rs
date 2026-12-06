@@ -6,12 +6,12 @@ use crate::linux::sys;
 
 const UNREACHABLE_UNWIND_EXIT_CODE: i32 = 102;
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn rust_eh_personality() -> ! {
     sys::exit(UNREACHABLE_UNWIND_EXIT_CODE)
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn _Unwind_Resume() -> ! {
     sys::exit(UNREACHABLE_UNWIND_EXIT_CODE)
 }

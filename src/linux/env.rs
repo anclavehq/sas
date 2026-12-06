@@ -20,11 +20,15 @@ impl Env {
     /// # Safety
     /// `sp` must be the stack pointer the kernel passed to `_start`.
     pub unsafe fn from_initial_stack(sp: *const usize) -> Env {
-        let argc = *sp;
-        let argv = sp.add(1) as *const *const u8;
+        // SAFETY: the caller passes the initial stack, whose first word is argc.
+        let argc = unsafe { *sp };
+        // SAFETY: argv starts right after argc, and argv[argc] is the NULL that ends it.
+        let argv = unsafe { sp.add(1) } as *const *const u8;
         Env {
-            first_arg: (argc > 1).then(|| c_str(*argv.add(1))),
-            envp: sp.add(1 + argc + 1) as *const *const u8,
+            // SAFETY: argc > 1, so argv[1] is a valid pointer to a C string.
+            first_arg: (argc > 1).then(|| c_str(unsafe { *argv.add(1) })),
+            // SAFETY: envp starts right after the NULL that ends argv.
+            envp: unsafe { sp.add(1 + argc + 1) } as *const *const u8,
         }
     }
 
