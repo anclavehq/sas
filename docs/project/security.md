@@ -57,6 +57,8 @@ sudo WIREGUARD_PRIVATE_KEY=<your NordLynx key> ./tests/verify.sh  # all eleven
 
 It runs on a Linux host as root and needs a Docker daemon with IPv6 networks, plus `docker`, `jq`, `nsenter`, `ip`, `nft`, `tcpdump`, `timeout` and `curl`.
 
+`tests/tunnel-input.sh` connects to SAS through a local WireGuard peer. It checks that only `FIREWALL_VPN_INPUT_PORTS` can be reached from the tunnel, and that the control server and `FIREWALL_INPUT_PORTS` can be reached from the Docker network only.
+
 `tests/tls.sh` checks that the HTTPS client accepts valid certificates and refuses expired, self-signed and mismatched ones.
 
 The kill switch, route and WireGuard encoders are also checked against the kernel. These tests are marked `#[ignore]` and run in a Linux container with `NET_ADMIN` and `nftables`, `iproute2`, `wireguard-tools` and `iputils-ping` installed:
