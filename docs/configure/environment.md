@@ -9,24 +9,25 @@ SAS reads its whole configuration from environment variables, with the names Glu
 
 | Variable | Meaning |
 |---|---|
-| `WIREGUARD_PRIVATE_KEY` | Your NordLynx private key, base64 |
+| `WIREGUARD_PRIVATE_KEY` | Your NordLynx private key, base64. Not needed with `WIREGUARD_CONF_DIR`, whose files carry their own |
 
-Plus a server: `SERVER_COUNTRIES`, `WIREGUARD_SERVERS_FILE`, or `VPN_ENDPOINT_IP` with `WIREGUARD_PUBLIC_KEY`. See [Choosing servers](servers.md).
+Plus a server: `SERVER_COUNTRIES`, `WIREGUARD_CONF_DIR`, `WIREGUARD_SERVERS_FILE`, or `VPN_ENDPOINT_IP` with `WIREGUARD_PUBLIC_KEY`. See [Choosing servers](servers.md).
 
 ## Tunnel
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `SERVER_COUNTRIES` | | Country to pick a server in. Only the first one is used |
+| `WIREGUARD_CONF_DIR` | | Directory of wg-quick `.conf` files, one server each |
 | `WIREGUARD_SERVERS_FILE` | | Path to a JSON list of servers |
 | `VPN_ENDPOINT_IP` | | Address of a single server |
 | `WIREGUARD_PUBLIC_KEY` | | Public key of that server |
 | `WIREGUARD_PRESHARED_KEY` | | Preshared key, base64 |
 | `VPN_ENDPOINT_PORT` | `51820` | Server port |
-| `WIREGUARD_ADDRESSES` | `10.5.0.2/32` | Address of the tunnel interface, IPv4 |
+| `WIREGUARD_ADDRESSES` | `10.5.0.2/32` | Address of the tunnel interface, IPv4. With `WIREGUARD_CONF_DIR`, the files' `Address` |
 | `WIREGUARD_MTU` | `1420` | MTU of the tunnel interface, from 576 to 65535 |
-| `DNS_ADDRESS` | `1.1.1.1` | DNS server, reached through the tunnel |
-| `VPN_SERVICE_PROVIDER` | `nordvpn` | Only `nordvpn` is accepted |
+| `DNS_ADDRESS` | `1.1.1.1` | DNS server, reached through the tunnel. With `WIREGUARD_CONF_DIR`, the files' `DNS` |
+| `VPN_SERVICE_PROVIDER` | `nordvpn` | `nordvpn` for `SERVER_COUNTRIES`. `protonvpn` requires `WIREGUARD_CONF_DIR`. Not checked with the other modes |
 | `VPN_TYPE` | `wireguard` | Only `wireguard` is accepted |
 
 ## Firewall
