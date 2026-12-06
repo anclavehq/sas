@@ -1,4 +1,4 @@
-<h1 align="center">SAS</h1>
+<h1 align="center"><img src="docs/assets/logo.svg" alt="SAS" width="268"></h1>
 
 <p align="center">
   A WireGuard gateway for Docker that leaks nothing when the tunnel is down.<br>
