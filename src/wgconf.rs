@@ -2,10 +2,13 @@
 //! `[Peer]`. Settings SAS does not use (AllowedIPs, PostUp, ...) are ignored.
 
 use crate::base64::decode_key;
-use crate::config::{csv, parse_cidr, PinnedServer, Subnet};
-use crate::text::{parse_ipv4, parse_u16, trim};
+use crate::config::{
+    csv, parse_cidr, FileError, PinnedServer, PinnedServers, ReadFile, Subnet, Visit,
+};
+use crate::text::{parse_ipv4, parse_u16, trim, Writer};
 
 pub const CONF_FILE_LIMIT: usize = 4 * 1024;
+const PATH_LIMIT: usize = 256;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct WgConf {
@@ -134,6 +137,66 @@ pub fn parse(content: &[u8]) -> Result<WgConf, &'static str> {
     fields.finish()
 }
 
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct ConfDir {
+    pub servers: PinnedServers,
+    pub address: Subnet,
+    pub dns: Option<[u8; 4]>,
+}
+
+fn is_conf_file(name: &[u8]) -> bool {
+    name.ends_with(b".conf") && !name.starts_with(b".")
+}
+
+fn read_conf(path: &[u8], read_file: &mut ReadFile) -> Result<WgConf, &'static str> {
+    let mut buf = [0u8; CONF_FILE_LIMIT];
+    let len = read_file(path, &mut buf).map_err(|e| match e {
+        FileError::Open => "WIREGUARD_CONF_DIR: a .conf file cannot be opened",
+        FileError::Read => "WIREGUARD_CONF_DIR: a .conf file cannot be read",
+        FileError::TooLarge => "WIREGUARD_CONF_DIR: a .conf file is too large",
+    })?;
+    parse(&buf[..len])
+}
+
+/// Every `*.conf` file of `dir` becomes one server. They must share Address and DNS,
+/// which belong to the interface and not to a server.
+pub fn load_dir(
+    dir: &[u8],
+    read_file: &mut ReadFile,
+    list_dir: impl FnOnce(&[u8], &mut Visit) -> Result<(), &'static str>,
+) -> Result<ConfDir, &'static str> {
+    let mut servers = PinnedServers::default();
+    let mut interface = None;
+    list_dir(dir, &mut |name| {
+        if !is_conf_file(name) {
+            return Ok(());
+        }
+        let mut path_buf = [0u8; PATH_LIMIT];
+        let mut path = Writer::new(&mut path_buf);
+        path.put(dir);
+        if !dir.ends_with(b"/") {
+            path.put(b"/");
+        }
+        path.put(name);
+        let path = path
+            .finish()
+            .ok_or("WIREGUARD_CONF_DIR: file path too long")?;
+        let conf = read_conf(path, read_file)?;
+        if *interface.get_or_insert((conf.address, conf.dns)) != (conf.address, conf.dns) {
+            return Err("WIREGUARD_CONF_DIR: .conf files disagree on Address or DNS");
+        }
+        servers
+            .push(conf.server)
+            .map_err(|_| "WIREGUARD_CONF_DIR: too many .conf files")
+    })?;
+    let (address, dns) = interface.ok_or("WIREGUARD_CONF_DIR: no .conf file found")?;
+    Ok(ConfDir {
+        servers,
+        address,
+        dns,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +300,93 @@ mod tests {
         ];
         for (content, expected) in cases {
             assert_eq!(parse(content.as_bytes()).err(), Some(expected), "{content}");
+        }
+    }
+
+    fn conf(endpoint: &str, address: &str) -> std::string::String {
+        std::format!(
+            "[Interface]\nPrivateKey = {PRIVATE}\nAddress = {address}\nDNS = 10.2.0.1\n\
+             [Peer]\nPublicKey = {PUBLIC}\nEndpoint = {endpoint}:51820\n"
+        )
+    }
+
+    fn load_fake(
+        files: &[(&str, std::string::String)],
+        listing: &[&str],
+    ) -> Result<ConfDir, &'static str> {
+        load_dir(
+            b"/conf",
+            &mut |path, buf| {
+                let (_, content) = files
+                    .iter()
+                    .find(|(name, _)| path == std::format!("/conf/{name}").as_bytes())
+                    .ok_or(FileError::Open)?;
+                buf[..content.len()].copy_from_slice(content.as_bytes());
+                Ok(content.len())
+            },
+            |dir, visit| {
+                assert_eq!(dir, b"/conf");
+                listing.iter().try_for_each(|name| visit(name.as_bytes()))
+            },
+        )
+    }
+
+    #[test]
+    fn every_conf_file_of_the_directory_becomes_a_server() {
+        let files = [
+            ("nl-1.conf", conf("1.1.1.1", "10.2.0.2/32")),
+            ("ch-2.conf", conf("2.2.2.2", "10.2.0.2/32")),
+        ];
+        let dir = load_fake(
+            &files,
+            &["nl-1.conf", ".hidden.conf", "README.md", "ch-2.conf"],
+        )
+        .expect("valid");
+        let endpoints: std::vec::Vec<_> = dir
+            .servers
+            .as_slice()
+            .iter()
+            .map(|s| s.endpoint_ip)
+            .collect();
+        assert_eq!(endpoints, [[1, 1, 1, 1], [2, 2, 2, 2]]);
+        assert_eq!(
+            (dir.address, dir.dns),
+            (([10, 2, 0, 2], 32), Some([10, 2, 0, 1]))
+        );
+    }
+
+    #[test]
+    fn invalid_directory_is_rejected() {
+        let mismatch = [
+            ("a.conf", conf("1.1.1.1", "10.2.0.2/32")),
+            ("b.conf", conf("2.2.2.2", "10.2.0.3/32")),
+        ];
+        let many: std::vec::Vec<_> = (0..=crate::config::MAX_PINNED_SERVERS)
+            .map(|i| (std::format!("{i}.conf"), conf("1.1.1.1", "10.2.0.2/32")))
+            .collect();
+        let many_files: std::vec::Vec<_> =
+            many.iter().map(|(n, c)| (n.as_str(), c.clone())).collect();
+        let many_names: std::vec::Vec<_> = many.iter().map(|(n, _)| n.as_str()).collect();
+        let cases: [(Result<ConfDir, &str>, &str); 4] = [
+            (
+                load_fake(&[], &["notes.txt"]),
+                "WIREGUARD_CONF_DIR: no .conf file found",
+            ),
+            (
+                load_fake(&mismatch, &["a.conf", "b.conf"]),
+                "WIREGUARD_CONF_DIR: .conf files disagree on Address or DNS",
+            ),
+            (
+                load_fake(&[], &["gone.conf"]),
+                "WIREGUARD_CONF_DIR: a .conf file cannot be opened",
+            ),
+            (
+                load_fake(&many_files, &many_names),
+                "WIREGUARD_CONF_DIR: too many .conf files",
+            ),
+        ];
+        for (result, expected) in cases {
+            assert_eq!(result.err(), Some(expected));
         }
     }
 }

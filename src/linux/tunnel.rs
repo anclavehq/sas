@@ -185,7 +185,7 @@ fn resolve_dynamic(
                 let server = nordvpn::pick(collector.servers(), |s| s.ip, exclude, random())
                     .ok_or(Failure::new("no WireGuard server recommended"))?;
                 return Ok(Target {
-                    private_key: cfg.private_key,
+                    private_key: shared_key(cfg)?,
                     endpoint: server.ip,
                     port: cfg.endpoint_port,
                     public_key: server.public_key,
@@ -196,6 +196,11 @@ fn resolve_dynamic(
         }
     }
     Err(last)
+}
+
+fn shared_key(cfg: &Config) -> Result<[u8; 32], Failure> {
+    cfg.private_key
+        .ok_or(Failure::new("WIREGUARD_PRIVATE_KEY missing"))
 }
 
 pub fn resolve_api_ips(cfg: &Config) -> Result<Addresses, Failure> {
@@ -216,7 +221,7 @@ pub fn select(
             endpoint_ip,
             public_key,
         } => Ok(exclude.is_empty().then_some(Target {
-            private_key: cfg.private_key,
+            private_key: shared_key(cfg)?,
             endpoint: *endpoint_ip,
             port: cfg.endpoint_port,
             public_key: *public_key,
@@ -226,7 +231,10 @@ pub fn select(
             let server = nordvpn::pick(servers.as_slice(), |s| s.endpoint_ip, exclude, random())
                 .ok_or(Failure::new("empty server list"))?;
             Ok(Some(Target {
-                private_key: server.private_key.unwrap_or(cfg.private_key),
+                private_key: match server.private_key {
+                    Some(key) => key,
+                    None => shared_key(cfg)?,
+                },
                 endpoint: server.endpoint_ip,
                 port: server.endpoint_port.unwrap_or(cfg.endpoint_port),
                 public_key: server.public_key,
