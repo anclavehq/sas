@@ -23,6 +23,7 @@ const API_TIMEOUT_SECONDS: u32 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
+    pub private_key: [u8; 32],
     pub endpoint: [u8; 4],
     pub port: u16,
     pub public_key: [u8; 32],
@@ -99,7 +100,7 @@ pub fn setup(cfg: &Config, target: &Target, uplink: Uplink) -> Result<(), Failur
     };
     wireguard::set_device(
         INTERFACE,
-        &cfg.private_key,
+        &target.private_key,
         &Peer {
             public_key: target.public_key,
             preshared_key: target.preshared_key,
@@ -184,6 +185,7 @@ fn resolve_dynamic(
                 let server = nordvpn::pick(collector.servers(), |s| s.ip, exclude, random())
                     .ok_or(Failure::new("no WireGuard server recommended"))?;
                 return Ok(Target {
+                    private_key: cfg.private_key,
                     endpoint: server.ip,
                     port: cfg.endpoint_port,
                     public_key: server.public_key,
@@ -214,6 +216,7 @@ pub fn select(
             endpoint_ip,
             public_key,
         } => Ok(exclude.is_empty().then_some(Target {
+            private_key: cfg.private_key,
             endpoint: *endpoint_ip,
             port: cfg.endpoint_port,
             public_key: *public_key,
@@ -223,6 +226,7 @@ pub fn select(
             let server = nordvpn::pick(servers.as_slice(), |s| s.endpoint_ip, exclude, random())
                 .ok_or(Failure::new("empty server list"))?;
             Ok(Some(Target {
+                private_key: server.private_key.unwrap_or(cfg.private_key),
                 endpoint: server.endpoint_ip,
                 port: server.endpoint_port.unwrap_or(cfg.endpoint_port),
                 public_key: server.public_key,

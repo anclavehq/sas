@@ -31,6 +31,8 @@ pub struct PinnedServer {
     pub public_key: [u8; 32],
     pub endpoint_port: Option<u16>,
     pub preshared_key: Option<[u8; 32]>,
+    /// Overrides WIREGUARD_PRIVATE_KEY for this server.
+    pub private_key: Option<[u8; 32]>,
 }
 
 pub type PinnedServers = List<PinnedServer, MAX_PINNED_SERVERS>;
@@ -349,6 +351,7 @@ impl ServerEntry {
             public_key: self.public_key?,
             endpoint_port: self.endpoint_port,
             preshared_key: self.preshared_key,
+            private_key: None,
         })
     }
 }
