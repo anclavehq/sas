@@ -226,8 +226,8 @@ fn server_mode<'a>(
 }
 
 /// `env` returns the raw value of a variable. `read_file` loads WIREGUARD_SERVERS_FILE
-/// and the files of WIREGUARD_CONF_DIR, which `list_dir` enumerates.
-/// into the given buffer and returns its length.
+/// or a file of WIREGUARD_CONF_DIR into the given buffer and returns its length.
+/// `list_dir` enumerates the entries of WIREGUARD_CONF_DIR.
 pub fn load<'a>(
     env: impl Fn(&[u8]) -> Option<&'a [u8]>,
     read_file: &mut ReadFile,

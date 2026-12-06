@@ -60,6 +60,8 @@ ProtonVPN publishes no server API, so SAS cannot pick a ProtonVPN server by coun
 
 Proton keeps no copy of the private key: download a new file if you lose one. Revoking the Proton session a key belongs to revokes the key too.
 
+The private key in a Proton file also works with the other servers of your plan. If you have the address and public key of each server, you can set one `WIREGUARD_PRIVATE_KEY` and list the servers in a [servers file](#your-own-list).
+
 ## Your own list
 
 ```yaml

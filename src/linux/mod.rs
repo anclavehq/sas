@@ -102,7 +102,7 @@ fn list_conf_dir(path: &[u8], visit: &mut Visit) -> Result<(), &'static str> {
         visit(name).inspect_err(|_| {
             log::emit(
                 Level::Error,
-                "invalid WireGuard configuration file",
+                "WireGuard configuration file rejected",
                 &[("file", name)],
             );
         })
