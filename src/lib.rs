@@ -13,6 +13,7 @@ pub mod publicip;
 pub mod rtnl;
 pub mod text;
 pub mod wg;
+pub mod wgconf;
 
 #[cfg(all(
     target_os = "linux",

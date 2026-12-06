@@ -109,7 +109,7 @@ pub fn parse_bind(raw: &[u8]) -> Option<Bind> {
     })
 }
 
-fn parse_cidr(raw: &[u8]) -> Option<Subnet> {
+pub(crate) fn parse_cidr(raw: &[u8]) -> Option<Subnet> {
     match raw.iter().position(|&b| b == b'/') {
         Some(slash) => {
             let prefix = parse_u16(trim(&raw[slash + 1..]))?;
@@ -144,7 +144,7 @@ fn parse_u64(raw: &[u8]) -> Option<u64> {
     Some(raw.iter().fold(0, |acc, &d| acc * 10 + u64::from(d - b'0')))
 }
 
-fn csv(raw: Option<&[u8]>) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn csv(raw: Option<&[u8]>) -> impl Iterator<Item = &[u8]> {
     raw.unwrap_or_default()
         .split(|&b| b == b',')
         .map(trim)
