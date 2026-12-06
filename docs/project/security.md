@@ -16,6 +16,8 @@ SAS writes the firewall straight to the kernel, in one transaction per change. A
 
 Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the subnets in `FIREWALL_OUTBOUND_SUBNETS`. See [Environment variables](../configure/environment.md).
 
+From the tunnel, SAS lets in the replies to its own connections and the ports in `FIREWALL_VPN_INPUT_PORTS`, and nothing else. `FIREWALL_INPUT_PORTS`, `FIREWALL_OUTBOUND_SUBNETS` and the control server port only apply to traffic from the other interfaces. The VPN server and its other clients cannot reach the control server or the services of the containers behind SAS.
+
 ## What else is protected
 
 - **IPv6:** dropped in both directions, including the kernel's own neighbour and router messages.

@@ -35,8 +35,8 @@ Lists are comma-separated. Each holds at most 32 entries, except `FIREWALL_OUTBO
 
 | Variable | Meaning |
 |---|---|
-| `FIREWALL_INPUT_PORTS` | Ports reachable from your network, TCP and UDP. The control server port is always added |
-| `FIREWALL_VPN_INPUT_PORTS` | Ports reachable from the tunnel only, TCP and UDP |
+| `FIREWALL_INPUT_PORTS` | Ports reachable from your network, TCP and UDP, but not from the tunnel. The control server port is always added |
+| `FIREWALL_VPN_INPUT_PORTS` | Ports reachable from the tunnel only, TCP and UDP. Every other port is closed to the tunnel |
 | `FIREWALL_OUTBOUND_SUBNETS` | IPv4 subnets reached directly instead of through the tunnel, such as your LAN |
 | `FIREWALL_OUTBOUND_ALLOWLIST` | The only destinations reachable through the tunnel. Empty by default, which allows any |
 
