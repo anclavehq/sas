@@ -3,10 +3,10 @@ name: image
 # Builds each architecture on a native runner (Rust under QEMU is too slow), pushes
 # the images by digest, then joins them under one multi-arch tag.
 # Docker Hub is used only when DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are set.
+# Runs on version tags (a GitHub release creates one) and by hand.
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -82,8 +82,8 @@ jobs:
           images: |
             ${{ env.GHCR_IMAGE }}
             ${{ env.DOCKERHUB_USERNAME != '' && env.HUB_IMAGE || '' }}
+          # latest follows the highest version tag on its own.
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha
