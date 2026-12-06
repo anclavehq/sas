@@ -1,3 +1,4 @@
+pub mod dir;
 pub mod env;
 pub mod healthcheck;
 pub mod killswitch;
