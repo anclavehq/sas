@@ -15,8 +15,7 @@ use crate::text::Writer;
 
 pub const INTERFACE: &[u8] = b"wg0";
 const KEEPALIVE_SECONDS: u16 = 25;
-/// Worst case measured by the nft tests: 66,644 bytes for 32 input ports, 32 VPN ports
-/// and 32 subnets.
+/// Worst case measured by the nft tests: see `nft::FULL_LIMIT`.
 const NFT_BUFFER: usize = nft::FULL_LIMIT;
 static NFT_SCRATCH: super::scratch::Scratch<NFT_BUFFER> = super::scratch::Scratch::new();
 const API_TIMEOUT_SECONDS: u32 = 15;

@@ -16,6 +16,8 @@ SAS writes the firewall straight to the kernel, in one transaction per change. A
 
 Your own exceptions come on top: the ports in `FIREWALL_INPUT_PORTS` and the subnets in `FIREWALL_OUTBOUND_SUBNETS`. See [Environment variables](../configure/environment.md).
 
+From the tunnel, SAS lets in the replies to its own connections and the ports in `FIREWALL_VPN_INPUT_PORTS`, and nothing else. `FIREWALL_INPUT_PORTS`, `FIREWALL_OUTBOUND_SUBNETS` and the control server port only apply to traffic from the other interfaces. The VPN server and its other clients cannot reach the control server or the services of the containers behind SAS.
+
 ## What else is protected
 
 - **IPv6:** dropped in both directions, including the kernel's own neighbour and router messages.
@@ -54,6 +56,8 @@ sudo WIREGUARD_PRIVATE_KEY=<your NordLynx key> ./tests/verify.sh  # all eleven
 ```
 
 It runs on a Linux host as root and needs a Docker daemon with IPv6 networks, plus `docker`, `jq`, `nsenter`, `ip`, `nft`, `tcpdump`, `timeout` and `curl`.
+
+`tests/tunnel-input.sh` connects to SAS through a local WireGuard peer. It checks that only `FIREWALL_VPN_INPUT_PORTS` can be reached from the tunnel, and that the control server and `FIREWALL_INPUT_PORTS` can be reached from the Docker network only.
 
 `tests/tls.sh` checks that the HTTPS client accepts valid certificates and refuses expired, self-signed and mismatched ones.
 

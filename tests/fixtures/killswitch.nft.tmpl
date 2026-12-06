@@ -13,7 +13,6 @@ table inet killswitch {
         iifname "lo" accept
         ct state established,related accept
         ip saddr __ENDPOINT_IP__ udp sport __EP_PORT__ accept
-        iifname "wg0" accept
 __INPUT_PORTS_RULE____VPN_INPUT_PORTS_RULE____SUBNET_IN_RULE__    }
     chain output {
         type filter hook output priority 0; policy drop;

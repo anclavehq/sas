@@ -81,8 +81,8 @@ pub const OWN_TRAFFIC_MARK: u32 = 0x5a5;
 
 /// Room for the largest `full` batch the configuration allows: 33 input ports (32 plus
 /// the control server's), 32 VPN input ports, 32 subnets and 16 allowlist entries with
-/// a port take 106 252 bytes.
-pub const FULL_LIMIT: usize = 104 * 1024;
+/// a port take 115 076 bytes.
+pub const FULL_LIMIT: usize = 113 * 1024;
 
 #[derive(Clone, Copy)]
 pub enum Verdict {
@@ -138,6 +138,7 @@ pub struct Chain<'a> {
 
 pub enum Match<'a> {
     InputInterface(&'a [u8]),
+    NotInputInterface(&'a [u8]),
     OutputInterface(&'a [u8]),
     EstablishedOrRelated,
     SourceAddress(Ipv4Prefix),
@@ -285,8 +286,15 @@ impl<'a> Batch<'a> {
 
     fn put_match(&mut self, matcher: &Match) {
         match matcher {
-            Match::InputInterface(name) => self.put_interface_match(NFT_META_IIFNAME, name),
-            Match::OutputInterface(name) => self.put_interface_match(NFT_META_OIFNAME, name),
+            Match::InputInterface(name) => {
+                self.put_interface_match(NFT_META_IIFNAME, NFT_CMP_EQ, name)
+            }
+            Match::NotInputInterface(name) => {
+                self.put_interface_match(NFT_META_IIFNAME, NFT_CMP_NEQ, name)
+            }
+            Match::OutputInterface(name) => {
+                self.put_interface_match(NFT_META_OIFNAME, NFT_CMP_EQ, name)
+            }
             Match::EstablishedOrRelated => {
                 let e = self.begin_expr(b"ct");
                 nl::attr_u32_be(&mut self.w, NFTA_CT_KEY, NFT_CT_STATE);
@@ -375,7 +383,7 @@ impl<'a> Batch<'a> {
         self.end_expr(e);
     }
 
-    fn put_interface_match(&mut self, key: u32, name: &[u8]) {
+    fn put_interface_match(&mut self, key: u32, op: u32, name: &[u8]) {
         if name.len() >= IFNAMSIZ {
             self.error = Some(BuildError::InterfaceNameTooLong);
             return;
@@ -383,7 +391,7 @@ impl<'a> Batch<'a> {
         self.put_meta(key);
         let mut padded = [0u8; IFNAMSIZ];
         padded[..name.len()].copy_from_slice(name);
-        self.put_cmp(NFT_CMP_EQ, &padded);
+        self.put_cmp(op, &padded);
     }
 
     fn put_cmp(&mut self, op: u32, value: &[u8]) {
@@ -565,9 +573,9 @@ fn put_tunnel_egress(b: &mut Batch, chain: &[u8], allowlist: &[Destination], own
 /// deletes `ks_bootstrap` if present and replaces `killswitch` and `nat_ks`, in one
 /// transaction. Port sets are expanded to one rule per port and protocol.
 ///
-/// Buffer size: 3 412 bytes with no ports and no subnets, plus 552 bytes per input
-/// port, 736 per VPN input port and at most 688 per subnet (552 for a byte-aligned
-/// prefix). 32 of each take 66 644 bytes. An allowlist adds at most 872 bytes per entry
+/// Buffer size: 3 220 bytes with no ports and no subnets, plus 736 bytes per input
+/// port, 736 per VPN input port and at most 780 per subnet (644 for a byte-aligned
+/// prefix). 32 of each take 75 284 bytes. An allowlist adds at most 872 bytes per entry
 /// without a port and 2 448 per entry with one, minus 112 once: see `FULL_LIMIT`.
 pub fn full<'b>(buf: &'b mut [u8], rules: &FullRuleset) -> Result<Encoded<'b>, BuildError> {
     let t = KILLSWITCH_TABLE;
@@ -586,18 +594,15 @@ pub fn full<'b>(buf: &'b mut [u8], rules: &FullRuleset) -> Result<Encoded<'b>, B
         ],
         Verdict::Accept,
     );
-    b.add_rule(
-        t,
-        b"input",
-        &[Match::InputInterface(TUNNEL_INTERFACE)],
-        Verdict::Accept,
-    );
     for transport in [Transport::Tcp, Transport::Udp] {
         for &port in rules.input_ports {
             b.add_rule(
                 t,
                 b"input",
-                &[Match::DestinationPort(transport, port)],
+                &[
+                    Match::NotInputInterface(TUNNEL_INTERFACE),
+                    Match::DestinationPort(transport, port),
+                ],
                 Verdict::Accept,
             );
         }
@@ -620,7 +625,10 @@ pub fn full<'b>(buf: &'b mut [u8], rules: &FullRuleset) -> Result<Encoded<'b>, B
         b.add_rule(
             t,
             b"input",
-            &[Match::SourceAddress(subnet)],
+            &[
+                Match::NotInputInterface(TUNNEL_INTERFACE),
+                Match::SourceAddress(subnet),
+            ],
             Verdict::Accept,
         );
     }
@@ -1032,12 +1040,12 @@ mod tests {
         let mut buf = vec![0u8; 1 << 17];
         let empty = full_size(0, 0, 0, &mut buf);
         let cases = [
-            ((1, 0, 0), 552),
+            ((1, 0, 0), 736),
             ((0, 1, 0), 736),
-            ((0, 0, 1), 688),
-            ((32, 32, 32), 32 * (552 + 736 + 688)),
+            ((0, 0, 1), 780),
+            ((32, 32, 32), 32 * (736 + 736 + 780)),
         ];
-        assert_eq!(empty, 3412);
+        assert_eq!(empty, 3220);
         for ((input, vpn, subnets), extra) in cases {
             assert_eq!(full_size(input, vpn, subnets, &mut buf), empty + extra);
         }
@@ -1045,8 +1053,8 @@ mod tests {
 
     #[test]
     fn full_with_32_of_each_needs_more_than_16_kib() {
-        let mut fits = vec![0u8; 68 * 1024];
-        assert_eq!(full_size(32, 32, 32, &mut fits), 66_644);
+        let mut fits = vec![0u8; 74 * 1024];
+        assert_eq!(full_size(32, 32, 32, &mut fits), 75_284);
         let mut small = [0u8; 16 * 1024];
         let rules = FullRuleset {
             endpoint: [1, 2, 3, 4],
@@ -1089,11 +1097,11 @@ mod tests {
             full(&mut buf, &rules).expect("fits FULL_LIMIT").bytes.len()
         };
         let base = size(&[]);
-        assert_eq!(base, 67_196);
+        assert_eq!(base, 76_020);
         assert_eq!(size(&[destination(None)]), base + 872 - 112);
         assert_eq!(size(&[destination(Some(443))]), base + 2448 - 112);
         let largest = size(&[destination(Some(443)); MAX_ALLOWLIST]);
-        assert_eq!(largest, 106_252);
+        assert_eq!(largest, 115_076);
         assert!(largest <= FULL_LIMIT);
     }
 
@@ -1117,7 +1125,7 @@ mod tests {
         };
         let mut bootstrap_buf = [0u8; 8192];
         let mut expected_full = vec![table, del, table, del, table, chain, chain, chain];
-        expected_full.extend([rule; 4 + 2 + 2 + 2]);
+        expected_full.extend([rule; 4 + 2 + 1 + 2]);
         expected_full.extend([table, del, table, chain, rule]);
         let mut expected_bootstrap = vec![table, del, table, chain, chain, chain];
         expected_bootstrap.extend([rule; 4 + 4 + 2]);
@@ -1216,9 +1224,9 @@ mod kernel_tests {
                     .map(move |p| format!("{prefix}{proto} dport {p} accept"))
             }))
         };
-        let subnets = |direction: &str| {
+        let subnets = |prefix: &str, direction: &str| {
             rule_lines(rules.outbound_subnets.iter().map(|&(address, length)| {
-                format!("ip {direction} {}/{length} accept", ip(address))
+                format!("{prefix}ip {direction} {}/{length} accept", ip(address))
             }))
         };
         template("killswitch.nft.tmpl")
@@ -1228,9 +1236,15 @@ mod kernel_tests {
                 "__VPN_INPUT_PORTS_RULE__",
                 &ports("iifname \"wg0\" ", rules.vpn_input_ports),
             )
-            .replace("__INPUT_PORTS_RULE__", &ports("", rules.input_ports))
-            .replace("__SUBNET_IN_RULE__", &subnets("saddr"))
-            .replace("__SUBNET_OUT_RULE__", &subnets("daddr"))
+            .replace(
+                "__INPUT_PORTS_RULE__",
+                &ports("iifname != \"wg0\" ", rules.input_ports),
+            )
+            .replace(
+                "__SUBNET_IN_RULE__",
+                &subnets("iifname != \"wg0\" ", "saddr"),
+            )
+            .replace("__SUBNET_OUT_RULE__", &subnets("", "daddr"))
     }
 
     fn expanded_bootstrap(dns: Option<[u8; 4]>, api_ips: &[[u8; 4]]) -> String {
