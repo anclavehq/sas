@@ -28,7 +28,7 @@ fn word(bytes: &[u8]) -> usize {
     usize::from_ne_bytes(raw)
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn getauxval(kind: usize) -> usize {
     let mut buf = [0u8; AUXV_CAPACITY];
     let Ok(len) = read_auxv(&mut buf) else {

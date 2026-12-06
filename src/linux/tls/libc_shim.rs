@@ -10,12 +10,12 @@ unsafe impl Sync for Errno {}
 
 static ERRNO: Errno = Errno(UnsafeCell::new(0));
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn __errno_location() -> *mut i32 {
     ERRNO.0.get()
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn syscall(
     number: isize,
     a: isize,
@@ -43,13 +43,13 @@ const FALLBACK_CANARY: usize = 0x2f8a_51c3_9d0e_b600;
 /// aarch64: ring's C code (built with Alpine's default `-fstack-protector-strong`) reads
 /// this global at every protected function entry and exit.
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 static mut __stack_chk_guard: usize = FALLBACK_CANARY;
 
 /// Same status as libc's abort(): SIGABRT reported by a shell.
 const STACK_SMASH_EXIT_CODE: i32 = 134;
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn __stack_chk_fail() -> ! {
     crate::linux::sys::exit(STACK_SMASH_EXIT_CODE)
 }

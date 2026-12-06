@@ -49,10 +49,11 @@ fn find_link(name: &[u8]) -> Result<Option<(u32, bool)>, NetError> {
     let mut buf = [0u8; REQUEST_BUFFER];
     let mut found = None;
     dump(rtnl::dump_links(&mut buf, REQUEST_SEQ), |message| {
-        if let Some(link) = rtnl::parse_link(message.payload) {
-            if found.is_none() && link.name == name {
-                found = Some((link.index, link.is_up()));
-            }
+        if let Some(link) = rtnl::parse_link(message.payload)
+            && found.is_none()
+            && link.name == name
+        {
+            found = Some((link.index, link.is_up()));
         }
     })?;
     Ok(found)
