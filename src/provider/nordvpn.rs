@@ -1,14 +1,28 @@
 //! Extraction of what SAS needs from the NordVPN API responses, fed by the streaming
 //! JSON parser. Field order inside objects is not assumed.
 
+use super::{Fetch, Server, Servers};
 use crate::base64::decode_key;
 use crate::json::{Container, Event, Value};
-use crate::list::List;
-use crate::text::parse_ipv4;
+use crate::text::{parse_ipv4, Writer};
 
 pub const API_HOST: &str = "api.nordvpn.com";
 pub const COUNTRIES_PATH: &str = "/v1/servers/countries";
-pub const MAX_CANDIDATES: usize = 10;
+
+/// Looks the country up by name, then asks for the WireGuard servers recommended in it.
+pub(super) fn servers(country: &[u8], fetch: &mut Fetch) -> Result<Servers, &'static str> {
+    let mut finder = CountryFinder::new(country);
+    fetch(COUNTRIES_PATH, &mut |e| finder.on_event(e))?;
+    let country_id = finder.found().ok_or("unknown country on NordVPN side")?;
+    let mut path_buf = [0u8; 256];
+    let mut path = Writer::new(&mut path_buf);
+    recommendations_path(country_id, &mut path);
+    let path = path.finish().ok_or("recommendations path too long")?;
+    let path = core::str::from_utf8(path).map_err(|_| "recommendations path")?;
+    let mut collector = ServerCollector::default();
+    fetch(path, &mut |e| collector.on_event(e))?;
+    Ok(collector.servers)
+}
 
 /// Finds the id of the country whose name matches, ignoring ASCII case.
 pub struct CountryFinder<'a> {
@@ -72,16 +86,10 @@ impl<'a> CountryFinder<'a> {
     }
 }
 
-pub fn recommendations_path(country_id: u64, out: &mut crate::text::Writer) {
+pub fn recommendations_path(country_id: u64, out: &mut Writer) {
     out.put(b"/v1/servers/recommendations?filters%5Bcountry_id%5D=");
     out.put_decimal(country_id);
     out.put(b"&filters%5Bservers_technologies%5D%5Bidentifier%5D=wireguard_udp&limit=10");
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Server {
-    pub ip: [u8; 4],
-    pub public_key: [u8; 32],
 }
 
 #[derive(Default)]
@@ -100,7 +108,7 @@ struct Pending {
 #[derive(Default)]
 pub struct ServerCollector {
     pending: Pending,
-    servers: List<Server, MAX_CANDIDATES>,
+    servers: Servers,
 }
 
 impl ServerCollector {
@@ -195,28 +203,6 @@ impl ServerCollector {
     }
 }
 
-/// Picks among servers not in `exclude`, falling back to the first one when every
-/// server is excluded (the caller then sees an excluded IP and keeps the current one).
-pub fn pick<T: Copy>(
-    items: &[T],
-    ip_of: impl Fn(&T) -> [u8; 4],
-    exclude: &[[u8; 4]],
-    random: u32,
-) -> Option<T> {
-    let eligible = items
-        .iter()
-        .filter(|s| !exclude.contains(&ip_of(s)))
-        .count();
-    if eligible == 0 {
-        return items.first().copied();
-    }
-    items
-        .iter()
-        .filter(|s| !exclude.contains(&ip_of(s)))
-        .nth(random as usize % eligible)
-        .copied()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,21 +245,5 @@ mod tests {
             servers[0].public_key,
             decode_key(KEY_B64.as_bytes()).expect("valid")
         );
-    }
-
-    type PickCase = (&'static [[u8; 4]], u32, [u8; 4]);
-
-    #[test]
-    fn pick_skips_excluded_and_falls_back_to_first() {
-        let ips = [[1, 1, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3]];
-        let cases: [PickCase; 4] = [
-            (&[], 4, [2, 2, 2, 2]),
-            (&[[1, 1, 1, 1]], 0, [2, 2, 2, 2]),
-            (&[[1, 1, 1, 1], [2, 2, 2, 2]], 7, [3, 3, 3, 3]),
-            (&[[1, 1, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3]], 2, [1, 1, 1, 1]),
-        ];
-        for (exclude, random, expected) in cases {
-            assert_eq!(pick(&ips, |ip| *ip, exclude, random), Some(expected));
-        }
     }
 }

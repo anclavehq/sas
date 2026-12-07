@@ -22,3 +22,4 @@ description: Run SAS, configure it and understand what it guarantees.
 
 - [Security](project/security.md): how the kill switch works and how it is tested.
 - [Benchmarks](project/benchmarks.md): size, memory and speed against the previous version.
+- [Adding a provider](project/providers.md): when a provider needs its own code, and what to write.

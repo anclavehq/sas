@@ -5,6 +5,7 @@ use crate::base64::decode_key;
 use crate::json::{Container, Event, Parser, Value};
 use crate::list::List;
 use crate::nft::Destination;
+use crate::provider::{self, Provider};
 use crate::text::{parse_ipv4, parse_u16, trim};
 use crate::wgconf;
 
@@ -46,6 +47,7 @@ pub type PinnedServers = List<PinnedServer, MAX_PINNED_SERVERS>;
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum ServerMode {
     Dynamic {
+        provider: Provider,
         country: [u8; MAX_COUNTRY],
         len: usize,
     },
@@ -59,7 +61,14 @@ pub enum ServerMode {
 impl ServerMode {
     pub fn country(&self) -> Option<&[u8]> {
         match self {
-            ServerMode::Dynamic { country, len } => Some(&country[..*len]),
+            ServerMode::Dynamic { country, len, .. } => Some(&country[..*len]),
+            _ => None,
+        }
+    }
+
+    pub fn provider(&self) -> Option<Provider> {
+        match self {
+            ServerMode::Dynamic { provider, .. } => Some(*provider),
             _ => None,
         }
     }
@@ -208,9 +217,7 @@ fn server_mode<'a>(
     if provider.eq_ignore_ascii_case(b"protonvpn") {
         return Err("VPN_SERVICE_PROVIDER 'protonvpn' needs WIREGUARD_CONF_DIR");
     }
-    if !provider.eq_ignore_ascii_case(b"nordvpn") {
-        return Err("VPN_SERVICE_PROVIDER not supported (only 'nordvpn')");
-    }
+    let provider = Provider::from_name(provider).ok_or(provider::UNSUPPORTED)?;
     let first = csv(get(b"SERVER_COUNTRIES")).next().ok_or(
         "Dynamic mode: SERVER_COUNTRIES required (or provide VPN_ENDPOINT_IP + WIREGUARD_PUBLIC_KEY for pinned mode)",
     )?;
@@ -220,6 +227,7 @@ fn server_mode<'a>(
     let mut country = [0u8; MAX_COUNTRY];
     country[..first.len()].copy_from_slice(first);
     Ok(ServerMode::Dynamic {
+        provider,
         country,
         len: first.len(),
     })
