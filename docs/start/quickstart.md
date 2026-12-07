@@ -3,7 +3,7 @@ title: Quickstart
 description: Run SAS with Docker Compose, route a container through it and check that nothing leaks.
 ---
 
-By the end of this page a container sends its traffic through NordVPN, and you have checked that it cannot reach the internet any other way. You need Docker with Compose and a NordVPN subscription.
+By the end of this page a container sends its traffic through NordVPN, and you have checked that it cannot reach the internet any other way. You need Docker with Compose and a NordVPN subscription. For ProtonVPN or another provider, set up SAS from the [wg-quick files](../configure/servers.md#wg-quick-files) of your account instead of steps 1 and 2. Steps 3 and 4 stay the same.
 
 ## 1. Get a NordLynx key
 

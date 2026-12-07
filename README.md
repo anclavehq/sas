@@ -7,7 +7,7 @@
   <a href="docs/project/security.md">Security</a>
 </p>
 
-Put your containers behind SAS and their traffic leaves through NordVPN, or not at all. *Sas* is French for airlock: the container starts sealed and opens only once the tunnel is up and verified. It reads the same variables and serves the same control API as [Gluetun](https://github.com/qdm12/gluetun), for NordVPN over WireGuard.
+Put your containers behind SAS and their traffic leaves through your VPN, or not at all. *Sas* is French for airlock: the container starts sealed and opens only once the tunnel is up and verified. It reads the same variables and serves the same control API as [Gluetun](https://github.com/qdm12/gluetun), for NordVPN over WireGuard.
 
 ## SAS and Gluetun side by side
 
@@ -20,7 +20,7 @@ Put your containers behind SAS and their traffic leaves through NordVPN, or not 
 | Files in the image | 1 | about 1,600 |
 | Shell in the image | No | Yes |
 
-Both ran on the same UGREEN NAS (arm64), with the same NordLynx key and server country. Gluetun does much more than SAS. It supports OpenVPN, dozens of providers and built-in proxies, while SAS only covers NordVPN over kernel WireGuard. The [benchmarks](docs/project/benchmarks.md) page gives the method.
+Both ran on the same UGREEN NAS (arm64), with the same NordLynx key and server country. Gluetun does much more than SAS. It supports OpenVPN, dozens of providers and built-in proxies, while SAS only runs kernel WireGuard, with NordVPN or from wg-quick files. The [benchmarks](docs/project/benchmarks.md) page gives the method.
 
 ## Scope
 
