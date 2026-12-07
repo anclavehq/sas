@@ -10,8 +10,7 @@ use super::{killswitch, tls, Failure};
 use crate::config::{Config, ServerMode};
 use crate::json::Parser;
 use crate::nft::{self, FullRuleset};
-use crate::nordvpn::{self, CountryFinder, ServerCollector, API_HOST, COUNTRIES_PATH};
-use crate::text::Writer;
+use crate::provider::{self, Provider, Servers};
 
 pub const INTERFACE: &[u8] = b"wg0";
 const KEEPALIVE_SECONDS: u16 = 25;
@@ -148,40 +147,33 @@ fn https_json(
     Ok(())
 }
 
-fn nordvpn_servers(country: &[u8], api_ip: [u8; 4]) -> Result<ServerCollector, Failure> {
-    let mut finder = CountryFinder::new(country);
-    https_json(API_HOST, api_ip, COUNTRIES_PATH, |e| finder.on_event(e))?;
-    let country_id = finder
-        .found()
-        .ok_or(Failure::new("unknown country on NordVPN side"))?;
-    let mut path_buf = [0u8; 256];
-    let mut path = Writer::new(&mut path_buf);
-    nordvpn::recommendations_path(country_id, &mut path);
-    let path = path
-        .finish()
-        .ok_or(Failure::new("recommendations path too long"))?;
-    let path = core::str::from_utf8(path).map_err(|_| Failure::new("recommendations path"))?;
-    let mut collector = ServerCollector::default();
-    https_json(API_HOST, api_ip, path, |e| collector.on_event(e))?;
-    if collector.servers().is_empty() {
-        return Err(Failure::new("no WireGuard server recommended"));
-    }
-    Ok(collector)
+fn provider_servers(
+    provider: Provider,
+    country: &[u8],
+    api_ip: [u8; 4],
+) -> Result<Servers, Failure> {
+    let host = provider.api_host();
+    provider
+        .servers(country, &mut |path, on_event| {
+            https_json(host, api_ip, path, on_event).map_err(|e| e.what)
+        })
+        .map_err(Failure::new)
 }
 
-/// Asks the NordVPN API through each boot-resolved IP in turn; the bootstrap hole to
+/// Asks the provider API through each boot-resolved IP in turn; the bootstrap hole to
 /// those IPs must already be open.
 fn resolve_dynamic(
     cfg: &Config,
+    provider: Provider,
     country: &[u8],
     exclude: &[[u8; 4]],
     api_ips: &[[u8; 4]],
 ) -> Result<Target, Failure> {
-    let mut last = Failure::new("no NordVPN API address");
+    let mut last = Failure::new("no provider API address");
     for &api_ip in api_ips {
-        match nordvpn_servers(country, api_ip) {
-            Ok(collector) => {
-                let server = nordvpn::pick(collector.servers(), |s| s.ip, exclude, random())
+        match provider_servers(provider, country, api_ip) {
+            Ok(servers) => {
+                let server = provider::pick(servers.as_slice(), |s| s.ip, exclude, random())
                     .ok_or(Failure::new("no WireGuard server recommended"))?;
                 return Ok(Target {
                     private_key: shared_key(cfg)?,
@@ -203,11 +195,15 @@ fn shared_key(cfg: &Config) -> Result<[u8; 32], Failure> {
 }
 
 pub fn resolve_api_ips(cfg: &Config) -> Result<Addresses, Failure> {
+    let provider = cfg
+        .mode
+        .provider()
+        .ok_or(Failure::new("no provider API in this mode"))?;
     let resolver = cfg
         .dns_address
         .or_else(resolve::system_resolver)
         .ok_or(Failure::new("no DNS resolver available"))?;
-    resolve::resolve(resolver, API_HOST.as_bytes())
+    resolve::resolve(resolver, provider.api_host().as_bytes())
 }
 
 pub fn select(
@@ -227,7 +223,7 @@ pub fn select(
             preshared_key: cfg.preshared_key,
         })),
         ServerMode::PinnedList(servers) => {
-            let server = nordvpn::pick(servers.as_slice(), |s| s.endpoint_ip, exclude, random())
+            let server = provider::pick(servers.as_slice(), |s| s.endpoint_ip, exclude, random())
                 .ok_or(Failure::new("empty server list"))?;
             Ok(Some(Target {
                 private_key: match server.private_key {
@@ -240,9 +236,9 @@ pub fn select(
                 preshared_key: server.preshared_key.or(cfg.preshared_key),
             }))
         }
-        ServerMode::Dynamic { .. } => {
+        ServerMode::Dynamic { provider, .. } => {
             let country = cfg.mode.country().unwrap_or_default();
-            resolve_dynamic(cfg, country, exclude, api_ips).map(Some)
+            resolve_dynamic(cfg, *provider, country, exclude, api_ips).map(Some)
         }
     }
 }
@@ -268,7 +264,7 @@ pub fn rotate(
         ServerMode::Dynamic { .. } => {
             if api_ips.is_empty() {
                 return Err(Failure::new(
-                    "no cached NordVPN API IPs available for rotation",
+                    "no cached provider API IPs available for rotation",
                 ));
             }
             for &ip in api_ips {

@@ -8,7 +8,7 @@ pub mod json;
 pub mod list;
 pub mod netlink;
 pub mod nft;
-pub mod nordvpn;
+pub mod provider;
 pub mod publicip;
 pub mod rtnl;
 pub mod text;
