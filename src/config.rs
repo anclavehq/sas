@@ -6,6 +6,7 @@ use crate::json::{Container, Event, Parser, Value};
 use crate::list::List;
 use crate::nft::Destination;
 use crate::text::{parse_ipv4, parse_u16, trim};
+use crate::wgconf;
 
 pub const MAX_PORTS: usize = 32;
 pub const MAX_SUBNETS: usize = 32;
@@ -13,6 +14,7 @@ pub const MAX_ALLOWLIST: usize = 16;
 pub const MAX_PINNED_SERVERS: usize = 32;
 pub const SERVERS_FILE_LIMIT: usize = 16 * 1024;
 const MAX_COUNTRY: usize = 64;
+const DEFAULT_ADDRESS: Subnet = ([10, 5, 0, 2], 32);
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct Bind {
@@ -31,6 +33,8 @@ pub struct PinnedServer {
     pub public_key: [u8; 32],
     pub endpoint_port: Option<u16>,
     pub preshared_key: Option<[u8; 32]>,
+    /// Overrides WIREGUARD_PRIVATE_KEY for this server.
+    pub private_key: Option<[u8; 32]>,
 }
 
 pub type PinnedServers = List<PinnedServer, MAX_PINNED_SERVERS>;
@@ -65,7 +69,8 @@ pub type Subnet = ([u8; 4], u8);
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct Config {
-    pub private_key: [u8; 32],
+    /// None only with WIREGUARD_CONF_DIR, where every server carries its own key.
+    pub private_key: Option<[u8; 32]>,
     pub preshared_key: Option<[u8; 32]>,
     pub mtu: u32,
     pub endpoint_port: u16,
@@ -91,6 +96,16 @@ pub struct Config {
     pub failover_bad_ttl: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileError {
+    Open,
+    Read,
+    TooLarge,
+}
+
+pub type ReadFile<'f> = dyn FnMut(&[u8], &mut [u8]) -> Result<usize, FileError> + 'f;
+pub type Visit<'v> = dyn FnMut(&[u8]) -> Result<(), &'static str> + 'v;
+
 fn key(raw: &[u8], error: &'static str) -> Result<[u8; 32], &'static str> {
     decode_key(raw).map_err(|_| error)
 }
@@ -107,7 +122,7 @@ pub fn parse_bind(raw: &[u8]) -> Option<Bind> {
     })
 }
 
-fn parse_cidr(raw: &[u8]) -> Option<Subnet> {
+pub(crate) fn parse_cidr(raw: &[u8]) -> Option<Subnet> {
     match raw.iter().position(|&b| b == b'/') {
         Some(slash) => {
             let prefix = parse_u16(trim(&raw[slash + 1..]))?;
@@ -142,7 +157,7 @@ fn parse_u64(raw: &[u8]) -> Option<u64> {
     Some(raw.iter().fold(0, |acc, &d| acc * 10 + u64::from(d - b'0')))
 }
 
-fn csv(raw: Option<&[u8]>) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn csv(raw: Option<&[u8]>) -> impl Iterator<Item = &[u8]> {
     raw.unwrap_or_default()
         .split(|&b| b == b',')
         .map(trim)
@@ -172,11 +187,15 @@ fn at_least_one(value: u64) -> u32 {
 
 fn server_mode<'a>(
     get: impl Fn(&[u8]) -> Option<&'a [u8]>,
-    read_file: impl FnOnce(&[u8], &mut [u8]) -> Result<usize, &'static str>,
+    read_file: &mut ReadFile,
 ) -> Result<ServerMode, &'static str> {
     if let Some(path) = get(b"WIREGUARD_SERVERS_FILE") {
         let mut buf = [0u8; SERVERS_FILE_LIMIT];
-        let len = read_file(path, &mut buf)?;
+        let len = read_file(path, &mut buf).map_err(|e| match e {
+            FileError::Open => "WIREGUARD_SERVERS_FILE cannot be opened",
+            FileError::Read => "WIREGUARD_SERVERS_FILE cannot be read",
+            FileError::TooLarge => "WIREGUARD_SERVERS_FILE is too large",
+        })?;
         return Ok(ServerMode::PinnedList(parse_servers_file(&buf[..len])?));
     }
     if let (Some(ip), Some(pk)) = (get(b"VPN_ENDPOINT_IP"), get(b"WIREGUARD_PUBLIC_KEY")) {
@@ -185,10 +204,11 @@ fn server_mode<'a>(
             public_key: key(pk, "WIREGUARD_PUBLIC_KEY is not a valid base64 32-byte key")?,
         });
     }
-    if !get(b"VPN_SERVICE_PROVIDER")
-        .unwrap_or(b"nordvpn")
-        .eq_ignore_ascii_case(b"nordvpn")
-    {
+    let provider = get(b"VPN_SERVICE_PROVIDER").unwrap_or(b"nordvpn");
+    if provider.eq_ignore_ascii_case(b"protonvpn") {
+        return Err("VPN_SERVICE_PROVIDER 'protonvpn' needs WIREGUARD_CONF_DIR");
+    }
+    if !provider.eq_ignore_ascii_case(b"nordvpn") {
         return Err("VPN_SERVICE_PROVIDER not supported (only 'nordvpn')");
     }
     let first = csv(get(b"SERVER_COUNTRIES")).next().ok_or(
@@ -206,10 +226,12 @@ fn server_mode<'a>(
 }
 
 /// `env` returns the raw value of a variable. `read_file` loads WIREGUARD_SERVERS_FILE
-/// into the given buffer and returns its length.
+/// or a file of WIREGUARD_CONF_DIR into the given buffer and returns its length.
+/// `list_dir` enumerates the entries of WIREGUARD_CONF_DIR.
 pub fn load<'a>(
     env: impl Fn(&[u8]) -> Option<&'a [u8]>,
-    read_file: impl FnOnce(&[u8], &mut [u8]) -> Result<usize, &'static str>,
+    read_file: &mut ReadFile,
+    list_dir: impl FnOnce(&[u8], &mut Visit) -> Result<(), &'static str>,
 ) -> Result<Config, &'static str> {
     let get = |key: &[u8]| env(key).map(trim).filter(|v| !v.is_empty());
 
@@ -219,10 +241,15 @@ pub fn load<'a>(
     {
         return Err("VPN_TYPE not supported (only 'wireguard')");
     }
-    let private_key = key(
-        get(b"WIREGUARD_PRIVATE_KEY").ok_or("WIREGUARD_PRIVATE_KEY missing")?,
-        "WIREGUARD_PRIVATE_KEY is not a valid base64 32-byte key",
-    )?;
+    let conf_dir = get(b"WIREGUARD_CONF_DIR")
+        .map(|dir| wgconf::load_dir(dir, read_file, list_dir))
+        .transpose()?;
+    let private_key = get(b"WIREGUARD_PRIVATE_KEY")
+        .map(|k| key(k, "WIREGUARD_PRIVATE_KEY is not a valid base64 32-byte key"))
+        .transpose()?;
+    if private_key.is_none() && conf_dir.is_none() {
+        return Err("WIREGUARD_PRIVATE_KEY missing");
+    }
     let preshared_key = get(b"WIREGUARD_PRESHARED_KEY")
         .map(|k| {
             key(
@@ -238,14 +265,20 @@ pub fn load<'a>(
     let endpoint_port = get(b"VPN_ENDPOINT_PORT")
         .map_or(Some(51820), parse_u16)
         .ok_or("invalid VPN_ENDPOINT_PORT")?;
-    let address = parse_cidr(get(b"WIREGUARD_ADDRESSES").unwrap_or(b"10.5.0.2/32"))
-        .ok_or("invalid WIREGUARD_ADDRESSES (IPv4 CIDR expected)")?;
-    let mode = server_mode(get, read_file)?;
+    let address = match get(b"WIREGUARD_ADDRESSES") {
+        Some(raw) => parse_cidr(raw).ok_or("invalid WIREGUARD_ADDRESSES (IPv4 CIDR expected)")?,
+        None => conf_dir.as_ref().map_or(DEFAULT_ADDRESS, |c| c.address),
+    };
+    let mode = match &conf_dir {
+        Some(c) => ServerMode::PinnedList(c.servers),
+        None => server_mode(get, read_file)?,
+    };
     let control = parse_bind(get(b"HTTP_CONTROL_SERVER_ADDRESS").unwrap_or(b":8000"))
         .ok_or("invalid HTTP_CONTROL_SERVER_ADDRESS (expected :8000 or ipv4:port)")?;
     let dns_address = get(b"DNS_ADDRESS")
         .map(|d| parse_ipv4(d).ok_or("invalid DNS_ADDRESS (IPv4 expected)"))
-        .transpose()?;
+        .transpose()?
+        .or(conf_dir.and_then(|c| c.dns));
 
     let mut input_ports: List<u16, { MAX_PORTS + 1 }> =
         ports(get(b"FIREWALL_INPUT_PORTS"), "invalid FIREWALL_INPUT_PORTS")?;
@@ -349,6 +382,7 @@ impl ServerEntry {
             public_key: self.public_key?,
             endpoint_port: self.endpoint_port,
             preshared_key: self.preshared_key,
+            private_key: None,
         })
     }
 }
@@ -416,14 +450,19 @@ mod tests {
     const KEY: &[u8] = b"yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
     type Vars = [(&'static [u8], &'static [u8])];
 
-    fn no_file(_: &[u8], _: &mut [u8]) -> Result<usize, &'static str> {
-        Err("unexpected file read")
+    fn no_file(_: &[u8], _: &mut [u8]) -> Result<usize, FileError> {
+        panic!("unexpected file read")
+    }
+
+    fn no_dir(_: &[u8], _: &mut Visit) -> Result<(), &'static str> {
+        panic!("unexpected directory listing")
     }
 
     fn load_from(vars: &Vars) -> Result<Config, &'static str> {
         load(
             |key| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| *v),
-            no_file,
+            &mut no_file,
+            no_dir,
         )
     }
 
@@ -582,7 +621,7 @@ mod tests {
 
     #[test]
     fn invalid_config_is_rejected() {
-        let cases: [(&Vars, &str); 8] = [
+        let cases: [(&Vars, &str); 9] = [
             (&[], "WIREGUARD_PRIVATE_KEY missing"),
             (&[(b"WIREGUARD_PRIVATE_KEY", b"   ")], "WIREGUARD_PRIVATE_KEY missing"),
             (
@@ -600,6 +639,14 @@ mod tests {
                     (b"SERVER_COUNTRIES", b"x"),
                 ],
                 "VPN_SERVICE_PROVIDER not supported (only 'nordvpn')",
+            ),
+            (
+                &[
+                    (b"WIREGUARD_PRIVATE_KEY", KEY),
+                    (b"VPN_SERVICE_PROVIDER", b"ProtonVPN"),
+                    (b"SERVER_COUNTRIES", b"Switzerland"),
+                ],
+                "VPN_SERVICE_PROVIDER 'protonvpn' needs WIREGUARD_CONF_DIR",
             ),
             (
                 &[(b"WIREGUARD_PRIVATE_KEY", KEY), (b"SERVER_COUNTRIES", b" , ")],
@@ -672,13 +719,58 @@ mod tests {
                 b"WIREGUARD_SERVERS_FILE" => Some(&b"/servers.json"[..]),
                 _ => None,
             },
-            |path, buf| {
+            &mut |path, buf| {
                 assert_eq!(path, b"/servers.json");
                 buf[..doc.len()].copy_from_slice(doc.as_bytes());
                 Ok(doc.len())
             },
+            no_dir,
         )
         .expect("valid");
         assert!(matches!(cfg.mode, ServerMode::PinnedList(s) if s.len() == 1));
+    }
+
+    #[test]
+    fn conf_dir_supplies_servers_keys_address_and_dns() {
+        let k = core::str::from_utf8(KEY).expect("ascii");
+        let conf = std::format!(
+            "[Interface]\nPrivateKey = {k}\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n\
+             [Peer]\nPublicKey = {k}\nEndpoint = 1.2.3.4:51820\n"
+        );
+        let load_with = |vars: &Vars| {
+            load(
+                |key| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| *v),
+                &mut |_, buf| {
+                    buf[..conf.len()].copy_from_slice(conf.as_bytes());
+                    Ok(conf.len())
+                },
+                |_, visit| visit(b"nl.conf"),
+            )
+        };
+
+        let cfg = load_with(&[
+            (b"VPN_SERVICE_PROVIDER", b"protonvpn"),
+            (b"WIREGUARD_CONF_DIR", b"/conf"),
+        ])
+        .expect("valid");
+        assert_eq!(cfg.private_key, None);
+        assert_eq!(
+            (cfg.address, cfg.dns_address),
+            (([10, 2, 0, 2], 32), Some([10, 2, 0, 1]))
+        );
+        assert!(
+            matches!(cfg.mode, ServerMode::PinnedList(s) if s.as_slice()[0].private_key.is_some())
+        );
+
+        let cfg = load_with(&[
+            (b"WIREGUARD_CONF_DIR", b"/conf"),
+            (b"WIREGUARD_ADDRESSES", b"10.9.0.2/32"),
+            (b"DNS_ADDRESS", b"9.9.9.9"),
+        ])
+        .expect("valid");
+        assert_eq!(
+            (cfg.address, cfg.dns_address),
+            (([10, 9, 0, 2], 32), Some([9, 9, 9, 9]))
+        );
     }
 }

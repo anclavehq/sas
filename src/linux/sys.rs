@@ -21,6 +21,7 @@ mod nr {
     pub const EXIT_GROUP: usize = 231;
     pub const EPOLL_CTL: usize = 233;
     pub const OPENAT: usize = 257;
+    pub const GETDENTS64: usize = 217;
     pub const GETRANDOM: usize = 318;
     pub const CLOCK_GETTIME: usize = 228;
     pub const EPOLL_PWAIT: usize = 281;
@@ -36,6 +37,7 @@ mod nr {
     pub const EPOLL_CTL: usize = 21;
     pub const EPOLL_PWAIT: usize = 22;
     pub const OPENAT: usize = 56;
+    pub const GETDENTS64: usize = 61;
     pub const CLOCK_GETTIME: usize = 113;
     pub const GETRANDOM: usize = 278;
     pub const CLOSE: usize = 57;
@@ -482,6 +484,16 @@ pub fn open_read(path: &[u8]) -> Result<Fd, Errno> {
         };
         Ok(Fd(fd as i32))
     })
+}
+
+pub fn getdents64(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno> {
+    // SAFETY: buf is a valid writable slice of buf.len() bytes.
+    unsafe {
+        call(
+            nr::GETDENTS64,
+            [fd.0 as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0],
+        )
+    }
 }
 
 pub fn open_write_truncate(path: &[u8], mode: u32) -> Result<Fd, Errno> {

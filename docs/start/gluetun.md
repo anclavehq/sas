@@ -3,7 +3,7 @@ title: Moving from Gluetun
 description: What carries over from a Gluetun setup and what SAS does not do.
 ---
 
-SAS covers one Gluetun use: NordVPN over WireGuard, with a kill switch. If that is your setup, swap the image and keep the rest of the compose file.
+SAS covers one Gluetun use: NordVPN over WireGuard, with a kill switch. If that is your setup, swap the image and keep the rest of the compose file. A ProtonVPN setup works too, from [wg-quick files](../configure/servers.md#wg-quick-files) instead of `SERVER_COUNTRIES`.
 
 ## What carries over
 
@@ -13,7 +13,7 @@ SAS covers one Gluetun use: NordVPN over WireGuard, with a kill switch. If that 
 
 ## What SAS does not do
 
-- Providers other than NordVPN. A single pinned server works with any WireGuard server, but without failover.
+- Selection by country for providers other than NordVPN. ProtonVPN and other providers work from their wg-quick files, with failover between them: see [wg-quick files](../configure/servers.md#wg-quick-files).
 - OpenVPN.
 - IPv6. All IPv6 traffic is dropped.
 - More than one country in `SERVER_COUNTRIES`: only the first is used.

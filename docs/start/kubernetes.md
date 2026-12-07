@@ -1,6 +1,6 @@
 ---
 title: Kubernetes
-description: Run SAS as a sidecar so that a pod's traffic leaves through NordVPN or not at all.
+description: Run SAS as a sidecar so that a pod's traffic leaves through the VPN or not at all.
 ---
 
 All containers of a pod share one network, so SAS can protect a pod the same way it protects a Docker Compose service. [`deploy/kubernetes/sas-sidecar.yaml`](../../deploy/kubernetes/sas-sidecar.yaml) is a complete example.

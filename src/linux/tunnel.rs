@@ -22,20 +22,21 @@ const API_TIMEOUT_SECONDS: u32 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
+    pub private_key: [u8; 32],
     pub endpoint: [u8; 4],
     pub port: u16,
     pub public_key: [u8; 32],
     pub preshared_key: Option<[u8; 32]>,
 }
 
-fn apply_full(cfg: &Config, endpoint: [u8; 4]) -> Result<(), Failure> {
+fn apply_full(cfg: &Config, target: &Target) -> Result<(), Failure> {
     NFT_SCRATCH
         .with(|buf| {
             let batch = nft::full(
                 buf,
                 &FullRuleset {
-                    endpoint,
-                    endpoint_port: cfg.endpoint_port,
+                    endpoint: target.endpoint,
+                    endpoint_port: target.port,
                     input_ports: cfg.input_ports.as_slice(),
                     vpn_input_ports: cfg.vpn_input_ports.as_slice(),
                     outbound_subnets: cfg.outbound_subnets.as_slice(),
@@ -68,10 +69,10 @@ fn open_api_hole(api_ips: &[[u8; 4]]) -> Result<(), Failure> {
     apply_bootstrap(|buf| nft::bootstrap_api_only(buf, api_ips))
 }
 
-/// Allows `endpoint` only. If that transaction fails the baseline goes back in, so a
-/// bootstrap hole never outlives a failed close.
-pub fn seal(cfg: &Config, endpoint: [u8; 4]) -> Result<(), Failure> {
-    apply_full(cfg, endpoint).inspect_err(|_| {
+/// Allows `target`'s endpoint and port only. If that transaction fails the baseline
+/// goes back in, so a bootstrap hole never outlives a failed close.
+pub fn seal(cfg: &Config, target: &Target) -> Result<(), Failure> {
+    apply_full(cfg, target).inspect_err(|_| {
         if let Err(e) = super::apply_baseline() {
             super::log_failure("baseline fallback failed", &e);
         }
@@ -98,7 +99,7 @@ pub fn setup(cfg: &Config, target: &Target, uplink: Uplink) -> Result<(), Failur
     };
     wireguard::set_device(
         INTERFACE,
-        &cfg.private_key,
+        &target.private_key,
         &Peer {
             public_key: target.public_key,
             preshared_key: target.preshared_key,
@@ -183,6 +184,7 @@ fn resolve_dynamic(
                 let server = nordvpn::pick(collector.servers(), |s| s.ip, exclude, random())
                     .ok_or(Failure::new("no WireGuard server recommended"))?;
                 return Ok(Target {
+                    private_key: shared_key(cfg)?,
                     endpoint: server.ip,
                     port: cfg.endpoint_port,
                     public_key: server.public_key,
@@ -193,6 +195,11 @@ fn resolve_dynamic(
         }
     }
     Err(last)
+}
+
+fn shared_key(cfg: &Config) -> Result<[u8; 32], Failure> {
+    cfg.private_key
+        .ok_or(Failure::new("WIREGUARD_PRIVATE_KEY missing"))
 }
 
 pub fn resolve_api_ips(cfg: &Config) -> Result<Addresses, Failure> {
@@ -213,6 +220,7 @@ pub fn select(
             endpoint_ip,
             public_key,
         } => Ok(exclude.is_empty().then_some(Target {
+            private_key: shared_key(cfg)?,
             endpoint: *endpoint_ip,
             port: cfg.endpoint_port,
             public_key: *public_key,
@@ -222,6 +230,10 @@ pub fn select(
             let server = nordvpn::pick(servers.as_slice(), |s| s.endpoint_ip, exclude, random())
                 .ok_or(Failure::new("empty server list"))?;
             Ok(Some(Target {
+                private_key: match server.private_key {
+                    Some(key) => key,
+                    None => shared_key(cfg)?,
+                },
                 endpoint: server.endpoint_ip,
                 port: server.endpoint_port.unwrap_or(cfg.endpoint_port),
                 public_key: server.public_key,
@@ -274,7 +286,7 @@ pub fn rotate(
             match resolved {
                 Ok(Some(target)) if !exclude.contains(&target.endpoint) => Some(target),
                 other => {
-                    seal(cfg, current.endpoint)?;
+                    seal(cfg, current)?;
                     return other.map(|_| None);
                 }
             }
@@ -283,11 +295,11 @@ pub fn rotate(
     let Some(target) = candidate.filter(|t| !exclude.contains(&t.endpoint)) else {
         return Ok(None);
     };
-    seal(cfg, target.endpoint).inspect_err(|_| {
-        let _ = seal(cfg, current.endpoint);
+    seal(cfg, &target).inspect_err(|_| {
+        let _ = seal(cfg, current);
     })?;
     if let Err(e) = setup(cfg, &target, uplink) {
-        seal(cfg, current.endpoint)?;
+        seal(cfg, current)?;
         if let Err(rollback) = setup(cfg, current, uplink) {
             super::log_failure("rollback to the current server failed", &rollback);
         }

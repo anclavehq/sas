@@ -1,3 +1,4 @@
+pub mod dir;
 pub mod env;
 pub mod healthcheck;
 pub mod killswitch;
@@ -15,10 +16,11 @@ pub mod tls;
 pub mod tunnel;
 pub mod wireguard;
 
-use crate::config::{self, Bind, Config, ServerMode, DEFAULT_BIND};
+use crate::config::{self, Bind, Config, FileError, ServerMode, Visit, DEFAULT_BIND};
 use crate::http::Status;
 use crate::nft;
 use crate::text::Writer;
+use dir::DirError;
 use env::Env;
 use log::Level;
 use nlsock::NetError;
@@ -79,19 +81,36 @@ pub(super) fn apply_baseline() -> Result<(), Failure> {
     killswitch::apply(&batch).map_err(|e| Failure::net("apply baseline ruleset", e))
 }
 
-fn read_file(path: &[u8], buf: &mut [u8]) -> Result<usize, &'static str> {
-    let fd = sys::open_read(path).map_err(|_| "WIREGUARD_SERVERS_FILE cannot be opened")?;
+fn read_file(path: &[u8], buf: &mut [u8]) -> Result<usize, FileError> {
+    let fd = sys::open_read(path).map_err(|_| FileError::Open)?;
     let mut len = 0;
     loop {
         match sys::read(fd.0, &mut buf[len..]) {
             Ok(0) => return Ok(len),
             Ok(n) => len += n,
             Err(Errno(sys::EINTR)) => {}
-            Err(_) => return Err("WIREGUARD_SERVERS_FILE cannot be read"),
+            Err(_) => return Err(FileError::Read),
         }
         if len == buf.len() {
-            return Err("WIREGUARD_SERVERS_FILE is too large");
+            return Err(FileError::TooLarge);
         }
+    }
+}
+
+fn list_conf_dir(path: &[u8], visit: &mut Visit) -> Result<(), &'static str> {
+    let visited = dir::for_each_file(path, &mut |name| {
+        visit(name).inspect_err(|_| {
+            log::emit(
+                Level::Error,
+                "WireGuard configuration file rejected",
+                &[("file", name)],
+            );
+        })
+    });
+    match visited {
+        Ok(result) => result,
+        Err(DirError::Open(_)) => Err("WIREGUARD_CONF_DIR cannot be opened"),
+        Err(DirError::Read(_)) => Err("WIREGUARD_CONF_DIR cannot be read"),
     }
 }
 
@@ -122,7 +141,7 @@ fn boot(cfg: Config) -> Result<Monitor, Failure> {
     }
     let target = tunnel::select(&cfg, &[], api_ips.as_slice())?
         .ok_or(Failure::new("no server available"))?;
-    tunnel::seal(&cfg, target.endpoint)?;
+    tunnel::seal(&cfg, &target)?;
     let uplink = route::detect_uplink().map_err(|e| Failure::net("detect default route", e))?;
     tunnel::setup(&cfg, &target, uplink)?;
     let mut ip = [0u8; 16];
@@ -259,24 +278,25 @@ pub fn run(env: Env) -> ! {
     }
     log::emit(Level::Info, "kill switch DROP applied (baseline)", &[]);
 
-    let (bind, monitor, pending) = match config::load(|key| env.get(key), read_file) {
-        Ok(cfg) => {
-            let bind = cfg.control;
-            let mut pending = PendingBoot::new(cfg);
-            match pending.attempt() {
-                Some(monitor) => (bind, Some(monitor), None),
-                None => (bind, None, Some(pending)),
+    let (bind, monitor, pending) =
+        match config::load(|key| env.get(key), &mut read_file, list_conf_dir) {
+            Ok(cfg) => {
+                let bind = cfg.control;
+                let mut pending = PendingBoot::new(cfg);
+                match pending.attempt() {
+                    Some(monitor) => (bind, Some(monitor), None),
+                    None => (bind, None, Some(pending)),
+                }
             }
-        }
-        Err(reason) => {
-            log::emit(
-                Level::Error,
-                "invalid config — fail-closed",
-                &[("error", reason.as_bytes())],
-            );
-            (DEFAULT_BIND, None, None)
-        }
-    };
+            Err(reason) => {
+                log::emit(
+                    Level::Error,
+                    "invalid config — fail-closed",
+                    &[("error", reason.as_bytes())],
+                );
+                (DEFAULT_BIND, None, None)
+            }
+        };
 
     if let Err(e) = event_loop(bind, monitor, pending) {
         log_failure("control server stopped", &Failure::errno("event loop", e));

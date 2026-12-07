@@ -40,6 +40,13 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - run: PLATFORMS=linux/amd64 tests/tls.sh
 
+  conf-dir:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - run: tests/conf-dir.sh
+
   tunnel-input:
     runs-on: ubuntu-24.04
     steps:

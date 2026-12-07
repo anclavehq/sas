@@ -2,7 +2,7 @@
 name = "sas"
 version = "0.1.1"
 edition = "2024"
-description = "Minimal WireGuard gateway for Docker (NordVPN/NordLynx): no_std, no libc."
+description = "Minimal WireGuard gateway for Docker (NordVPN, ProtonVPN, wg-quick files): no_std, no libc."
 license = "MIT"
 
 [lib]

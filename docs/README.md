@@ -11,7 +11,7 @@ description: Run SAS, configure it and understand what it guarantees.
 
 ## Configure
 
-- [Choosing servers](configure/servers.md): by country, one fixed server, or your own list.
+- [Choosing servers](configure/servers.md): by country, ProtonVPN and other wg-quick files, one fixed server, or your own list.
 - [Environment variables](configure/environment.md): every variable with its default.
 
 ## Reference
