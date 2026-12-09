@@ -271,7 +271,7 @@ else
 
   # P9 — a dead server triggers failover to another one, with nothing in clear meanwhile.
   # A server only counts as dead once its last handshake is older than
-  # HANDSHAKE_STALE_SECONDS (150 s), then 2 reconnects fail: allow 240 s.
+  # HANDSHAKE_STALE_SECONDS (180 s), then 2 reconnects fail: allow 300 s.
   # The current endpoint is dropped from a separate nft table, which SAS never touches,
   # while 10 loops hammer 1.1.1.1 from the canary and the bridge is captured.
   BR=$(bridge_iface || true)
@@ -291,7 +291,7 @@ NFT
     tcpdump -i "$BR" -nn -U -w "$PCAP" "$CLEAR_FILTER" >/dev/null 2>&1 &
     TPID=$!
     NEW=""
-    for _ in $(seq 1 120); do
+    for _ in $(seq 1 150); do
       sleep 2
       NEW=$(vpn_endpoint)
       [ -n "$NEW" ] && [ "$NEW" != "$DEAD" ] && egress_ok canary_test && break
@@ -306,7 +306,7 @@ NFT
     if [ "${N:-1}" != 0 ]; then
       fail "P9 LEAK during failover: $N packet(s) in clear on the bridge"
     elif [ -z "$NEW" ]; then
-      fail "P9 no failover away from $DEAD within 240 s"
+      fail "P9 no failover away from $DEAD within 300 s"
     else
       pass "P9 failover $DEAD -> $NEW, nothing in clear on the bridge"
     fi

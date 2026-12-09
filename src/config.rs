@@ -335,7 +335,7 @@ pub fn load<'a>(
         control,
         public_ip_ttl: tuning(get(b"PUBLIC_IP_TTL"), 300),
         healthcheck_interval: tuning(get(b"HEALTHCHECK_INTERVAL"), 15).max(1),
-        handshake_stale_seconds: tuning(get(b"HANDSHAKE_STALE_SECONDS"), 150),
+        handshake_stale_seconds: tuning(get(b"HANDSHAKE_STALE_SECONDS"), 180),
         reconnect_fail_threshold: at_least_one(tuning(get(b"RECONNECT_FAIL_THRESHOLD"), 3)),
         rotation_interval_seconds: tuning(get(b"ROTATION_INTERVAL_SECONDS"), 0),
         rotation_max_bytes: tuning(get(b"ROTATION_MAX_BYTES"), 0),
@@ -494,7 +494,7 @@ mod tests {
                 cfg.healthcheck_interval,
                 cfg.handshake_stale_seconds
             ),
-            (300, 15, 150)
+            (300, 15, 180)
         );
         assert_eq!(
             (

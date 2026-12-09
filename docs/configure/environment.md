@@ -79,7 +79,7 @@ Durations are in seconds.
 | Variable | Default | Meaning |
 |---|---|---|
 | `HEALTHCHECK_INTERVAL` | `15` | Time between two tunnel checks |
-| `HANDSHAKE_STALE_SECONDS` | `150` | Age past which the last WireGuard handshake counts as dead |
+| `HANDSHAKE_STALE_SECONDS` | `180` | Age past which the last WireGuard handshake counts as dead. WireGuard drops the session keys at 180 s |
 | `RECONNECT_FAIL_THRESHOLD` | `3` | Failed checks before reconnecting |
 | `FAILOVER_ENABLED` | `true` | Switch server after repeated failed reconnects |
 | `FAILOVER_THRESHOLD` | `4` | Failed reconnects before switching server |
