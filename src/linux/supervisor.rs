@@ -265,6 +265,9 @@ impl Monitor {
             self.fails = 0;
             self.reconnect_attempts = 0;
             self.refresh_public_ip(now);
+            if !self.running {
+                log::emit(Level::Info, "tunnel recovered: handshake OK", &[]);
+            }
             self.running = true;
             let interval = self.cfg.rotation_interval_seconds;
             let timed = interval > 0 && now.saturating_sub(self.last_rotation) >= interval;
